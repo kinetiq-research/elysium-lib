@@ -11,10 +11,12 @@ End-to-end path from a fresh Foundry project to `EL1Read` queries, account linki
 | `EL1Read` metadata (`IEL1Read`) | `0x0000000000000000000000000000000000000E15` *(pending)* | `0x0000000000000000000000000000000000000E15` |
 | `EL1Read` reads | `0x800`–`0x8FF` *(pending)* | `0x800`–`0x8FF` |
 | `EL1Write` (`CANONICAL` / `ATTESTED` / `REGISTRY`) | `0x3333` / `0x3334` / `0x3335` *(pending)* | `0x3333` / `0x3334` / `0x3335` |
-| `ElysiumAccountFactory` / `CoreAccountFactory` | Pending | `TBD` |
+| `ElysiumAccountFactory` / `CoreAccountFactory` | Pending | `0x4D23afe08Dcc5C482e128918Fc9d88f91AcfD8D7` (same address on Elysium testnet and HyperEVM testnet `998`)¹ |
 | `VerdictDispatcher` | Pending | Pending |
 | Heavy reads (`0x8F0`–`0x8FF`) | Pending | Enabled |
 | Callbacks & escrow refunds | Pending | `0x3335` live (`0.1 gwei` floor); collector pending |
+
+¹ `ElysiumAccountFactory` on Elysium, `CoreAccountFactory` on HyperEVM, deployed through CreateX with a deployer-bound salt (see [docs/CORE_ACCOUNT.md](CORE_ACCOUNT.md#12-deploying-the-factory-pair)). The `CoreAccount` implementation is `0xE2D3138f9fe9Ac023F9037ec5BAf5476597a7F85` on HyperEVM testnet. Runtime code hashes: `ElysiumAccountFactory` `0x135cadec4c4b203bc3c949317aefa536fb11cbe81495bc45a1102293628fa0fc`, `CoreAccountFactory` `0x1badc63d9140cb60fef7a286eddaccbc47cb02cb9f1415c95e291179fe9c8de0`.
 
 ## 1. Install & Compiler Setup
 
