@@ -1,0 +1,9 @@
+# Compiler & Foundry artifacts
+cache/
+out/
+broadcast/
+
+# Local environment & editors
+.env
+.env.*
+.DS_Store

@@ -1,0 +1,142 @@
+# Elysium Developer Quickstart
+
+End-to-end path from a fresh Foundry project to `EL1Read` queries, account linking, `EL1Write` orders with sealed callbacks, and failure reconciliation.
+
+## 0. Network Reference
+
+| Item | Mainnet (`99901`) | Testnet (`99801`) |
+|---|---|---|
+| Chain ID | `99901` | `99801` |
+| Elysium RPC | `https://rpc.elysium.kinetiq.xyz` *(EL1Read/EL1Write pending)* | `https://testnet-rpc.elysium.kinetiq.xyz` |
+| `EL1Read` metadata (`IEL1Read`) | `0x0000000000000000000000000000000000000E15` *(pending)* | `0x0000000000000000000000000000000000000E15` |
+| `EL1Read` reads | `0x800`–`0x8FF` *(pending)* | `0x800`–`0x8FF` |
+| `EL1Write` (`CANONICAL` / `ATTESTED` / `REGISTRY`) | `0x3333` / `0x3334` / `0x3335` *(pending)* | `0x3333` / `0x3334` / `0x3335` |
+| `ElysiumAccountFactory` / `CoreAccountFactory` | Pending | `TBD` |
+| `VerdictDispatcher` | Pending | Pending |
+| Heavy reads (`0x8F0`–`0x8FF`) | Pending | Enabled |
+| Callbacks & escrow refunds | Pending | `0x3335` live (`0.1 gwei` floor); collector pending |
+
+## 1. Install & Compiler Setup
+
+```bash
+forge install kinetiq-research/elysium-lib@<PINNED_TAG_OR_COMMIT>
+
+# If cloning directly:
+git submodule update --init --recursive
+```
+
+Pinned submodules: `lib/forge-std` (`429be6ed`, `v1.18.0`), `lib/openzeppelin-contracts` (`56a3de2c`), `lib/openzeppelin-contracts-upgradeable` (`c9f48f0d`, `v5.6.0`), `lib/solady` (`017c8fcf`, `v0.1.27`).
+
+Add to `foundry.toml` (remappings inherit automatically from `remappings.txt`):
+
+```toml
+[profile.default]
+solc = "0.8.28"
+evm_version = "cancun"
+optimizer = true
+optimizer_runs = 200
+```
+
+## 2. Verify HyperCore Reads (`EL1Read`)
+
+Smoke-check RPC and oracle state with read-only `eth_call` (no access list needed):
+
+```bash
+cast chain-id --rpc-url "$ELYSIUM_RPC"
+
+# Oracle liveness on 0xE15 (status == 0 means LIVE)
+cast call 0x0000000000000000000000000000000000000E15 \
+  "status()(uint8,uint8,uint64,uint64,uint64,uint64,uint64,uint64)" \
+  --rpc-url "$ELYSIUM_RPC"
+
+# Perp 0 markPx on 0x806 (raw uint32 ABI input, no selector)
+cast call 0x0000000000000000000000000000000000000806 \
+  "$(cast abi-encode "f(uint32)" 0)" \
+  --rpc-url "$ELYSIUM_RPC"
+```
+
+On-chain rules:
+1. **Guard liveness at the entrypoint:** Typed readers do not call `requireLive` internally. Call `EL1Read.requireLive(maxCoreAgeMs)` (trading/quoting) or `EL1Read.requireLiveWithGrace(maxCoreAgeMs, gracePeriodSeconds)` (liquidations/borrowing).
+2. **Declare reads on transactions (Pure EIP-2930):** For any transaction reading `0x800`–`0x8FF` (except `0x809`), run `eth_createAccessList`, check for errors, and keep the returned access list (including `0x0E16` keys) through `eth_estimateGas` and submission. Limits: **256 slots, 32 fast reads, 8 heavy reads**.
+
+See [examples/QuickstartReader.sol](../examples/QuickstartReader.sol) and [docs/PRECOMPILES.md](PRECOMPILES.md).
+
+## 3. Fund, Activate & Link
+
+1. **Fund & activate:** Ensure `EL1Read.coreUserExists(coreAccount) == true` on HyperCore and fund your Elysium contract with HYPE for callback escrow.
+2. **Approve agent first:** Approve the derived enclave agent for `(elysiumContract, coreAccount, highestR)` on HyperCore *before* calling `setLink` (linking first causes actions to be refused). For smart-contract HyperEVM accounts, see [docs/CORE_ACCOUNT.md](CORE_ACCOUNT.md).
+3. **Link on `0x3335`:** Call `EL1Write.setLink(epoch, highestR, coreAccount)`.
+4. **Verify link & submitter:**
+
+```solidity
+(uint32 epoch, uint32 highestR, address core) = EL1Write.linkOf(address(this));
+bytes32 submitter = EL1Write.CANONICAL.submitterInForce(address(this));
+```
+
+See [docs/EL1WRITE.md](EL1WRITE.md#account-setup).
+
+## 4. Quote, Reserve Escrow & Emit Order
+
+See [examples/QuickstartTrader.sol](../examples/QuickstartTrader.sol) for the full contract.
+
+1. **Guard freshness & encode action:**
+   ```solidity
+   EL1Read.requireLive(2_000);
+   uint64 limitPx1e8 = ElysiumTokenLib.markPx1e8(perp); // requires eth_createAccessList
+   bytes memory action = EL1Actions.limitOrder(perp, isBuy, limitPx1e8, sz1e8, false, EL1Actions.TIF_GTC, 0);
+   ```
+   Leaving `cloid == 0` derives `EL1Write.cloidFor(intentId)` automatically.
+2. **Set `callbackGasPrice` before quoting** (`quoteCallback` reverts `CallbackGasPriceBelowFloor` on `0` or below floor; use `1.5x–2x` floor):
+   ```solidity
+   uint64 recommendedGasPrice = uint64(EL1Write.REGISTRY.minCallbackGasPrice() * 2);
+   uint64 gasPrice = callbackGasPrice >= recommendedGasPrice ? callbackGasPrice : recommendedGasPrice;
+   ```
+3. **Quote & apply `1.5x` fee-cap headroom** (clears the deliverer's `9/8` L1 poster margin; unused escrow is refunded):
+   ```solidity
+   (uint256 vCost, uint256 fCost,) = EL1Write.quoteCallback(action, opts);
+   opts.maxVerdictFee = (vCost * 3) / 2;
+   opts.maxFillFee = (fCost * 3) / 2; // if maxFills > 0
+   uint256 totalReserve = opts.maxVerdictFee + opts.maxFillFee * uint256(opts.maxFills);
+   ```
+   Fund inline via `{value: totalReserve}` or pre-fund via `EL1Write.CANONICAL.fundCallbacks`. Inspect escrow with `callbackBalanceOf` and `callbackRefundableOf`.
+4. **Emit, bind emit-time agent & derive `cloid`:**
+   ```solidity
+   bytes32 intentId = EL1Write.CANONICAL.emitIntentWithOptions{value: totalReserve}(action, opts);
+   intentAgents[intentId] = currentAgent;
+   uint128 cloid = EL1Write.cloidFor(intentId);
+   ```
+
+### Worked Receipt Example
+
+Live GTC `limitOrder` emit and delivered `onVerdict` callback on Elysium Devnet (`99814`):
+
+```text
+emitTx:      0x8871e79da21af058b918219e8a25842a1bacdac912257c4481cc8f48e8c290d6 (block 592699)
+lane:        0x0000000000000000000000000000000000003333 (CANONICAL)
+account:     0x146d7f5ECB9Eb853692657aDBD31b6d898985c5C
+intentId:    0x921ed79a944f2f926f0fb5f85743104f3aab27d4d91a960f1be07d34b039fc99
+cloid:       0x921ed79a944f2f926f0fb5f85743104f (EL1Write.cloidFor(intentId))
+reserved:    2389170000000000 wei (CallbackEscrowReserved, 1.5x headroom)
+verdictTx:   0xc3419a402d301db5143e582004d304c8c826738e83698ec1fcecf066fb5549f3 (block 592704, status = 1, gasUsed = 859456)
+```
+
+Unused reserve is tracked in `callbackRefundableOf(account)` and refunded on collector settlement.
+
+## 5. Callbacks & Reconciliation
+
+In `IEL1WriteCallback` handlers ([examples/QuickstartTrader.sol](../examples/QuickstartTrader.sol), [test/helpers/FillStreamReceiver.sol](../test/helpers/FillStreamReceiver.sol)):
+
+1. **Verify against the emit-time agent (never `msg.sender`):** `VerdictLib.requireSignedBy(intentAgents[intentId], ...)` for verdicts; decode `f = VerdictLib.decodeFill(fill)` first and verify against **`intentAgents[f.placedBy]`** for fills.
+2. **Check gas before settling:** Call `VerdictLib.requireGas(VerdictLib.forwardable(REACTION_GAS, OVERHEAD))` before `FillStreamLib.notePlace` / `settle` / `applyFill`.
+3. **Reconcile before retrying on silence, `STATUS_UNKNOWN` (`6`), or `STOPPED` (`8`):** Unfamiliar nonzero statuses verify over the raw wire status and normalize to `STATUS_UNKNOWN`. Only `STATUS_NOT_SUBMITTED` (`4`) is unconditionally retry-safe; otherwise check `EL1Read.orderByCloid`, `EL1Read.openOrders`, and `EL1Read.userFillsInfo` / `userFills` first.
+
+## 6. Reference Docs
+
+| Topic | Guide |
+|---|---|
+| `EL1Read` precompiles, gas capping, Pure EIP-2930 access lists | [docs/PRECOMPILES.md](PRECOMPILES.md) |
+| `EL1Write` lanes, 25 `EL1Actions`, callback escrow, rate limits | [docs/EL1WRITE.md](EL1WRITE.md) |
+| `FillStreamLib` integration patterns & R1–R4 invariants | [docs/FILL_STREAMS.md](FILL_STREAMS.md) |
+| `CoreAccount` + `ElysiumCoreLinked` & HyperEVM bridging | [docs/CORE_ACCOUNT.md](CORE_ACCOUNT.md) |
+| `CoreTokenRegistry` & three-layer token resolution | [docs/CORE_TOKEN_REGISTRY.md](CORE_TOKEN_REGISTRY.md) |
+| Compiling examples | [examples/QuickstartReader.sol](../examples/QuickstartReader.sol), [examples/QuickstartTrader.sol](../examples/QuickstartTrader.sol), [test/helpers/FillStreamReceiver.sol](../test/helpers/FillStreamReceiver.sol) |
