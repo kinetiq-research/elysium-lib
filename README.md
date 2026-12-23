@@ -23,7 +23,13 @@ Solidity toolkit for building smart contracts on Elysium.
 forge install kinetiq-research/elysium-lib
 ```
 
-Configure `solc = "0.8.28"` and `evm_version = "cancun"` in `foundry.toml` (remappings are inherited automatically via [remappings.txt](remappings.txt)):
+Add the `elysium-lib/` remapping to your project's `remappings.txt`. This is required: because the library has nested submodules, Forge auto-maps `elysium-lib/` to the repo root rather than `src/`.
+
+```txt
+elysium-lib/=lib/elysium-lib/src/
+```
+
+Then configure `solc = "0.8.28"` and `evm_version = "cancun"` in `foundry.toml`:
 
 ```toml
 [profile.default]
