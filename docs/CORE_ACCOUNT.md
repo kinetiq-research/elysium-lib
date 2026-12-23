@@ -166,17 +166,125 @@ Backed by [HyperCoreBridge.sol](../src/libraries/hyperevm/HyperCoreBridge.sol). 
 
 ---
 
-## 6. End-to-End Integration Flow (Same-Address Deployment)
+## 6. Deploying a CoreAccount
 
-1. **Deploy Elysium protocol** via `ElysiumAccountFactory(F).deployElysium(userSalt, creationCode)` on Elysium → lands at deterministic `CREATE3` address `A = computeAddress(deployer, userSalt)`.
-   - Plain non-proxy contract: `creationCode = abi.encodePacked(type(MyProtocol).creationCode, abi.encode(arg1, ...))` (remember `msg.sender` in the constructor is the `CREATE3` stub, so pass `owner`/`admin` explicitly as constructor args).
-   - UUPS proxy: `creationCode = abi.encodePacked(type(ERC1967Proxy).creationCode, abi.encode(myProtocolImpl, initData))`.
-2. **Initialize `ElysiumCoreLinked`** inside your contract's `constructor` (or proxy `initData`), passing `F` as the factory:
-   - Either `_deployCoreAccountAtSameAddress(F, coreCfg, initialHype)` (verifies `ElysiumAccountFactory(F).elysiumDeployment(address(this))` is set, sets the `EL1Write` link, and dispatches `ArbSys.sendTxToL1(F, deployFromElysium(...))`, which executes on the HyperEVM `CoreAccountFactory` at the same `F`), or
-   - `_initCoreLink(epoch, address(this), F)` and deploy on HyperEVM immediately via `CoreAccountFactory(F).deployCoreAccount(userSalt, coreCfg)` from the same `deployer`.
-3. **Activate `A` on HyperCore (your step):** unactivated HyperCore accounts cannot send CoreWriter actions, and new accounts owe a one-time fee of 1 quote token (e.g. 1 USDC) on the first transfer that has them as destination ([Hyperliquid: activation gas fee](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/activation-gas-fee)). Send at least that from an already activated HyperCore account to `A` on HyperCore. Bridging HYPE from HyperEVM (`bridgeToCore`) is not documented to activate the sending contract's Core account, so do not rely on it. `rotate*` reverts while `L1Read.coreUserExists(A)` is false, so a missed activation fails loudly.
-4. **Initial agent approval & sync:** Call `rotateAndSync{value: retryableFee}(...)` on HyperEVM. `CoreWriter` approves agent `a1` (`"cw-a"`) on HyperCore (~350 ms), then the retryable calls `A.onAgentRotated(epoch, r1, a1)` on Elysium (~1–2 min), recording `a1` in `knownAgents` and advancing `EL1Write` to `(epoch, r1, A)`.
-5. **Operate:** Elysium emits `EL1Write` intents directly; `CoreAccount` handles master-only CoreWriter actions, bridging, and future rotations. When ready to lock down, call `setOwnerActionsEnabled(false)` (non-custodial ops) or `renounceOwnership()` (100% Elysium-only).
+Canonical factory addresses (`ElysiumAccountFactory` on Elysium and `CoreAccountFactory` on HyperEVM share the exact same address `F`):
+
+| Network | Elysium Chain ID | HyperEVM Chain ID | Factory Pair (`F`) | `CoreAccount` Implementation (HyperEVM) |
+|---|---|---|---|---|
+| **Testnet** | `99801` | `998` | `0x4D23afe08Dcc5C482e128918Fc9d88f91AcfD8D7` | `0xE2D3138f9fe9Ac023F9037ec5BAf5476597a7F85` |
+| **Mainnet** | `99901` | `999` | Pending | Pending |
+
+A complete compiling example contract and multi-step Foundry script live in:
+- [examples/CoreLinkedProtocol.sol](../examples/CoreLinkedProtocol.sol) — minimal `ElysiumCoreLinked` + `IEL1WriteVerdictReceiver` protocol supporting both factory paths.
+- [examples/DeployCoreAccount.s.sol](../examples/DeployCoreAccount.s.sol) — `forge script` entrypoints for both paths (defaults `FACTORY` to testnet `0x4D23afe08Dcc5C482e128918Fc9d88f91AcfD8D7`).
+
+### Common Environment Setup
+
+```bash
+export ELYSIUM_RPC=https://testnet-rpc.elysium.kinetiq.xyz
+export HYPEREVM_RPC=https://rpc.hyperliquid-testnet.xyz/evm
+export FACTORY=0x4D23afe08Dcc5C482e128918Fc9d88f91AcfD8D7
+export PRIVATE_KEY=0x...                                  # or omit and pass --keystore/--account + DEPLOYER=0x...
+export OWNER=0x...                                        # admin EOA/Safe (defaults to deployer)
+export USER_SALT=$(cast keccak "my-protocol-v1")          # unique per deployment
+export CORE_EPOCH=0                                       # active enclave key epoch
+export OWNER_ACTIONS_ENABLED=false                        # true for guarded launch, false for non-custodial ops
+```
+
+> **Foundry `--skip-simulation` on Elysium (`0x3335`):** Elysium Nitro precompiles such as `0x3335` (`EL1WriteRegistry`) store `0xfe` sentinel bytecode onchain, so Foundry's local REVM fork cannot simulate `0x3335.setLink`. `DeployCoreAccount.s.sol` mocks `0x3335` during local script collection, and passing `--skip-simulation --broadcast` sends the real transaction to Elysium where the node estimates and executes `0x3335` natively. (HyperEVM `CoreAccount` deployments do not call custom Nitro precompiles and simulate normally.)
+
+> **Shard parent key (`SHARD_PARENT_X`, `SHARD_PARENT_Y_ODD`):** `CoreAccount` derives agents from the enclave shard assigned to its own HyperEVM address (`shard = AgentDerivation.shardFor(coreAccount)` in `0..31`). Predict the `CoreAccount` address first (Step 1 below), read the shard index, then set `SHARD_PARENT_X` (32-byte x-coordinate) and `SHARD_PARENT_Y_ODD` (`true` for `0x03`, `false` for `0x02`) for that shard before deploying on HyperEVM. `CoreAccount.initialize` validates the point on secp256k1 via `agentFor(1)`.
+
+---
+
+### Path 1 — Same-Address Deployment (`A` on Elysium == `A` on HyperEVM)
+
+Use this path for **new** Elysium contracts (plain contracts with constructors/`immutable`s, UUPS `ERC1967Proxy`s, or Diamonds). Both factories use `keccak256(abi.encode(deployer, userSalt))`, so deploying with the same `deployer` key and `USER_SALT` lands both contracts at the **exact same address `A`**.
+
+> **Constructor gotcha (`CREATE3`):** Inside a constructor run by `ElysiumAccountFactory.deployElysium`, `msg.sender` is Solady's `CREATE3` stub — **not** your deployer EOA. Always pass `owner`/`admin` explicitly as constructor arguments (see [CoreLinkedProtocol.sol](../examples/CoreLinkedProtocol.sol)).
+
+1. **Predict `A` and its enclave shard** (identical on both chains):
+   ```bash
+   forge script examples/DeployCoreAccount.s.sol:DeployCoreAccount \
+     --sig "predictSameAddress()" \
+     --rpc-url "$ELYSIUM_RPC"
+   ```
+   Set `SHARD_PARENT_X` and `SHARD_PARENT_Y_ODD` for the printed shard index (`0..31`).
+
+2. **Deploy your Elysium contract at `A`** via `ElysiumAccountFactory.deployElysium(userSalt, creationCode)`:
+   - Inside its `constructor` (or proxy `initData`), call `_initCoreLink(epoch, address(this), F)`, which verifies `ElysiumAccountFactory(F).elysiumDeployment(address(this))` and calls `EL1Write.setLink(epoch, 0, address(this))`.
+   ```bash
+   forge script examples/DeployCoreAccount.s.sol:DeployCoreAccount \
+     --sig "deploySameAddressElysium()" \
+     --rpc-url "$ELYSIUM_RPC" --skip-simulation --broadcast
+   ```
+
+3. **Deploy the companion 45-byte EIP-1167 `CoreAccount` at the exact same address `A` on HyperEVM:**
+   - **Direct path (immediate, recommended):** call `CoreAccountFactory(F).deployCoreAccount(userSalt, cfg)` from the same `deployer` EOA:
+     ```bash
+     export SHARD_PARENT_X=0x...
+     export SHARD_PARENT_Y_ODD=false
+
+     forge script examples/DeployCoreAccount.s.sol:DeployCoreAccount \
+       --sig "deploySameAddressHyperEvm()" \
+       --rpc-url "$HYPEREVM_RPC" --broadcast
+     ```
+   - **Outbox-authenticated alternative (no HyperEVM deployer key required):** instead of `_initCoreLink` + `deployCoreAccount`, call `_deployCoreAccountAtSameAddress(F, cfg, initialHype)` on Elysium, which dispatches `ICoreAccountFactory.deployFromElysium(deployer, userSalt, cfg)` via `ArbSys.sendTxToL1(F, ...)`. Once the Arbitrum Outbox finalizes on HyperEVM, anyone can execute the withdrawal to deploy `CoreAccount` at `A`.
+
+---
+
+### Path 2 — Separate-Address Deployment (Existing Elysium Contract)
+
+Use this path when your Elysium contract (`ELYSIUM_ACCOUNT`) is **already deployed** outside `ElysiumAccountFactory.deployElysium`. `CoreAccountFactory.deployDirectForExistingElysium` uses a domain-separated, caller-bound salt (`keccak256(abi.encode(DOMAIN, msg.sender, elysiumAccount, userSalt))`) so it cannot collide with same-address pairs or be front-run.
+
+1. **Set `ELYSIUM_ACCOUNT`** (or deploy a standalone example on Elysium first):
+   ```bash
+   # Optional: deploy a standalone CoreLinkedProtocol to test Path 2
+   forge script examples/DeployCoreAccount.s.sol:DeployCoreAccount \
+     --sig "deployExistingElysium()" \
+     --rpc-url "$ELYSIUM_RPC" --broadcast
+
+   export ELYSIUM_ACCOUNT=0x...
+   ```
+
+2. **Predict the separate-address `CoreAccount` and its enclave shard:**
+   ```bash
+   forge script examples/DeployCoreAccount.s.sol:DeployCoreAccount \
+     --sig "predictForExisting()" \
+     --rpc-url "$HYPEREVM_RPC"
+   ```
+   Set `SHARD_PARENT_X` and `SHARD_PARENT_Y_ODD` for the printed shard index (`0..31`).
+
+3. **Deploy the `CoreAccount` on HyperEVM** via `CoreAccountFactory(F).deployDirectForExistingElysium(elysiumAccount, userSalt, cfg)`:
+   ```bash
+   export SHARD_PARENT_X=0x...
+   export SHARD_PARENT_Y_ODD=false
+
+   forge script examples/DeployCoreAccount.s.sol:DeployCoreAccount \
+     --sig "deployForExistingHyperEvm()" \
+     --rpc-url "$HYPEREVM_RPC" --broadcast
+   ```
+
+4. **Link your Elysium contract to the deployed `CoreAccount`** (`_initCoreLink(epoch, coreAccount, address(0))` — passing `address(0)` as `accountFactory` skips the `ElysiumAccountFactory` check):
+   ```bash
+   export CORE_ACCOUNT=0x...   # printed in Step 3
+
+   forge script examples/DeployCoreAccount.s.sol:DeployCoreAccount \
+     --sig "linkExistingElysium()" \
+     --rpc-url "$ELYSIUM_RPC" --skip-simulation --broadcast
+   ```
+
+---
+
+### Post-Deployment Checklist (Both Paths)
+
+1. **Verify both sides onchain:**
+   - HyperEVM: `cast code "$CORE_ACCOUNT" --rpc-url "$HYPEREVM_RPC"` returns 45 bytes (`0x363d3d373d3d3d363d73<impl>5af43d82803e903d91602b57fd5bf3`), and `CoreAccount.elysiumAccount()` equals your Elysium contract address.
+   - Elysium: `EL1Write.linkOf(elysiumAccount)` returns `(epoch, 0, coreAccount)`.
+2. **Activate `CoreAccount` on HyperCore (your step):** unactivated HyperCore accounts cannot send CoreWriter actions, and new accounts owe a one-time fee of 1 quote token (e.g. 1 USDC) on the first transfer that has them as destination ([Hyperliquid: activation gas fee](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/activation-gas-fee)). Send at least that from an already activated HyperCore account to `CORE_ACCOUNT` on HyperCore. Bridging HYPE from HyperEVM (`bridgeToCore`) is not documented to activate the sending contract's Core account, so do not rely on it. `rotateAndSync` reverts `CoreAccountNotActivated()` while `L1Read.coreUserExists(coreAccount)` is false.
+3. **Initial agent approval & sync:** Call `rotateAndSync{value: retryableFee}(maxSubmissionCost, gasLimit, maxFeePerGas)` on HyperEVM. `CoreWriter` approves agent `a1` (`"cw-a"`) on HyperCore (~350 ms), then the retryable calls `elysiumAccount.onAgentRotated(epoch, r1, a1)` on Elysium (~1–2 min), recording `a1` in `knownAgents` and advancing `EL1Write` to `(epoch, r1, coreAccount)`.
+4. **Operate & lock down:** Elysium emits `EL1Write` intents directly; `CoreAccount` handles master-only CoreWriter actions, bridging, and future rotations. When ready to lock down, call `setOwnerActionsEnabled(false)` (non-custodial ops) or `renounceOwnership()` (100% Elysium-only).
 
 ---
 

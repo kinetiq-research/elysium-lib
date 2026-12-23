@@ -151,4 +151,4 @@ In `IEL1WriteCallback` handlers ([examples/QuickstartTrader.sol](../examples/Qui
 | `FillStreamLib` integration patterns & R1–R4 invariants | [docs/FILL_STREAMS.md](FILL_STREAMS.md) |
 | `CoreAccount` + `ElysiumCoreLinked` & HyperEVM bridging | [docs/CORE_ACCOUNT.md](CORE_ACCOUNT.md) |
 | `CoreTokenRegistry` & three-layer token resolution | [docs/CORE_TOKEN_REGISTRY.md](CORE_TOKEN_REGISTRY.md) |
-| Compiling examples | [examples/QuickstartReader.sol](../examples/QuickstartReader.sol), [examples/QuickstartTrader.sol](../examples/QuickstartTrader.sol), [test/helpers/FillStreamReceiver.sol](../test/helpers/FillStreamReceiver.sol) |
+| Compiling examples | [examples/QuickstartReader.sol](../examples/QuickstartReader.sol), [examples/QuickstartTrader.sol](../examples/QuickstartTrader.sol), [examples/CoreLinkedProtocol.sol](../examples/CoreLinkedProtocol.sol), [examples/DeployCoreAccount.s.sol](../examples/DeployCoreAccount.s.sol), [test/helpers/FillStreamReceiver.sol](../test/helpers/FillStreamReceiver.sol) |
