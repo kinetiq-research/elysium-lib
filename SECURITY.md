@@ -9,6 +9,13 @@ If you discover a security vulnerability in `elysium-lib`, report it privately u
 1. **GitHub Private Vulnerability Reporting** (preferred): use **Security → Advisories → Report a vulnerability** on this repository.
 2. **Email:** [security@kinetiq.xyz](mailto:security@kinetiq.xyz)
 
+For sensitive reports or proof-of-concept exploits, encrypt your email using our PGP key:
+
+- **PGP Public Key:** [https://kinetiq.xyz/.well-known/pubkey.asc](https://kinetiq.xyz/.well-known/pubkey.asc)
+- **Fingerprint:** `3196 9B4A AD6E 9CF9 0A07 54FF 8859 D4DB 733E 8B24`
+- **Signed `security.txt`:** [https://kinetiq.xyz/.well-known/security.txt](https://kinetiq.xyz/.well-known/security.txt)
+- **Disclosure Policy & Safe Harbor:** [https://kinetiq.xyz/.well-known/policy.txt](https://kinetiq.xyz/.well-known/policy.txt)
+
 Please include as much of the following as possible:
 
 - Affected contracts, libraries, or functions and commit/version reference
