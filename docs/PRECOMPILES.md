@@ -35,3 +35,8 @@
   - **Warm addresses alone do not supply answers:** omitting a read's declared slot keys fails with `EL1ReadUnavailable(2)` (and `eth_estimateGas` rejects undeclared `EL1Read` calls pre-sign).
   - **Per-transaction limits & read tiers:** 256 access-list slots, 32 distinct fast queries (`0x800`–`0x803`, `0x805`–`0x808`, `0x80A`–`0x80C`, `0x80E`–`0x814`), and 8 distinct heavy queries (`0x804`, `0x80D`, `0x8EF`, `0x8F0`–`0x8FF`). Heavy reads are restricted to EOA senders and subject to a `max-heavy-tx-bytes` cap (47,500 B per tx), above which the sequencer drops the transaction fee-free (`-32003`).
   - **Missing data is unavailable, never zero:** treat failed/unsupplied reads as unavailable and retry later, and leave gas headroom above the tight estimate for `EL1Read.tryRead`'s EIP-150 63/64 guard.
+
+#### RPC without a HyperCore source
+`eth_call`, `eth_estimateGas` and `eth_createAccessList` answer `0x800`–`0x8FF` reads only when the RPC node has a HyperCore source configured (Nitro's `--execution.sequencer.el1read.hlcore-url`). On a node without one, every such read reverts `EL1ReadUnavailable(2)` in simulation, even when declared, and `eth_createAccessList` only discovers keys up to the first read that reverts. Transactions still execute normally on chain. Until the node is fixed:
+- build the access list yourself: for each read, the precompile address with key `abi.encode(input)` (32-byte inputs; longer inputs use chunked keys at `0x0E16`);
+- send with an explicit gas limit instead of `eth_estimateGas`, leaving headroom for `readCost` and the 63/64 guard.

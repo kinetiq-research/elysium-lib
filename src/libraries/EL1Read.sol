@@ -42,6 +42,10 @@ import {IElysiumDispatcher} from "../interfaces/IElysiumDispatcher.sol";
  * - Transactions reading `0x800`–`0x8FF` (other than `0x809` `l1BlockNumber`) must declare their
  *   read keys in their EIP-2930 access list (populated automatically by `eth_createAccessList`);
  *   undeclared reads fail with `EL1ReadUnavailable(2)`.
+ * - `eth_call`, `eth_estimateGas` and `eth_createAccessList` answer reads only on RPC nodes with a
+ *   HyperCore source configured. If they revert `EL1ReadUnavailable(2)` even for a declared read, the
+ *   node has none: build the access list yourself (precompile address, key `abi.encode(input)` per
+ *   read) and send with an explicit gas limit.
  */
 library EL1Read {
     // --------------------------------------------------------- 1. precompile addresses
@@ -533,40 +537,47 @@ library EL1Read {
 
     // --------------------------------------------------------- 6. HyperEVM reads (0x800–0x814)
 
+    /// @dev Does not check `requireLive`; guard at your entrypoint with your protocol's freshness policy.
     function position(address user, uint16 perp) internal view returns (Position memory) {
         return abi.decode(_readStatic(POSITION, abi.encode(user, perp), OUT_POSITION), (Position));
     }
 
+    /// @dev Does not check `requireLive`; guard at your entrypoint with your protocol's freshness policy.
     function tryPosition2(address user, uint32 perp) internal view returns (bool ok, Position memory pos) {
         bytes memory out;
         (ok, out) = _tryStatic(POSITION2, abi.encode(user, perp), OUT_POSITION);
         if (ok) pos = abi.decode(out, (Position));
     }
 
+    /// @dev Does not check `requireLive`; guard at your entrypoint with your protocol's freshness policy.
     function position2(address user, uint32 perp) internal view returns (Position memory pos) {
         bool ok;
         (ok, pos) = tryPosition2(user, perp);
         if (!ok) revert ReadFailed(POSITION2, abi.encode(user, perp));
     }
 
+    /// @dev Does not check `requireLive`; guard at your entrypoint with your protocol's freshness policy.
     function trySpotBalance(address user, uint64 token) internal view returns (bool ok, SpotBalance memory bal) {
         bytes memory out;
         (ok, out) = _tryStatic(SPOT_BALANCE, abi.encode(user, token), OUT_SPOT_BALANCE);
         if (ok) bal = abi.decode(out, (SpotBalance));
     }
 
+    /// @dev Does not check `requireLive`; guard at your entrypoint with your protocol's freshness policy.
     function spotBalance(address user, uint64 token) internal view returns (SpotBalance memory bal) {
         bool ok;
         (ok, bal) = trySpotBalance(user, token);
         if (!ok) revert ReadFailed(SPOT_BALANCE, abi.encode(user, token));
     }
 
+    /// @dev Does not check `requireLive`; guard at your entrypoint with your protocol's freshness policy.
     function userVaultEquity(address user, address vault) internal view returns (UserVaultEquity memory) {
         return abi.decode(
             _readStatic(USER_VAULT_EQUITY, abi.encode(user, vault), OUT_USER_VAULT_EQUITY), (UserVaultEquity)
         );
     }
 
+    /// @dev Does not check `requireLive`; guard at your entrypoint with your protocol's freshness policy.
     function tryWithdrawable(
         address user
     ) internal view returns (bool ok, Withdrawable memory w) {
@@ -575,6 +586,7 @@ library EL1Read {
         if (ok) w = abi.decode(out, (Withdrawable));
     }
 
+    /// @dev Does not check `requireLive`; guard at your entrypoint with your protocol's freshness policy.
     function withdrawable(
         address user
     ) internal view returns (Withdrawable memory w) {
@@ -583,6 +595,7 @@ library EL1Read {
         if (!ok) revert ReadFailed(WITHDRAWABLE, abi.encode(user));
     }
 
+    /// @dev Does not check `requireLive`; guard at your entrypoint with your protocol's freshness policy.
     function delegations(
         address user
     ) internal view returns (Delegation[] memory) {
@@ -591,18 +604,21 @@ library EL1Read {
         return abi.decode(out, (Delegation[]));
     }
 
+    /// @dev Does not check `requireLive`; guard at your entrypoint with your protocol's freshness policy.
     function delegatorSummary(
         address user
     ) internal view returns (DelegatorSummary memory) {
         return abi.decode(_readStatic(DELEGATOR_SUMMARY, abi.encode(user), OUT_DELEGATOR_SUMMARY), (DelegatorSummary));
     }
 
+    /// @dev Does not check `requireLive`; guard at your entrypoint with your protocol's freshness policy.
     function tryMarkPx(
         uint32 index
     ) internal view returns (bool ok, uint64 px) {
         return _tryUint64(MARK_PX, abi.encode(index));
     }
 
+    /// @dev Does not check `requireLive`; guard at your entrypoint with your protocol's freshness policy.
     function markPx(
         uint32 index
     ) internal view returns (uint64 px) {
@@ -611,12 +627,14 @@ library EL1Read {
         if (!ok) revert ReadFailed(MARK_PX, abi.encode(index));
     }
 
+    /// @dev Does not check `requireLive`; guard at your entrypoint with your protocol's freshness policy.
     function tryOraclePx(
         uint32 index
     ) internal view returns (bool ok, uint64 px) {
         return _tryUint64(ORACLE_PX, abi.encode(index));
     }
 
+    /// @dev Does not check `requireLive`; guard at your entrypoint with your protocol's freshness policy.
     function oraclePx(
         uint32 index
     ) internal view returns (uint64 px) {
@@ -625,12 +643,14 @@ library EL1Read {
         if (!ok) revert ReadFailed(ORACLE_PX, abi.encode(index));
     }
 
+    /// @dev Does not check `requireLive`; guard at your entrypoint with your protocol's freshness policy.
     function trySpotPx(
         uint32 index
     ) internal view returns (bool ok, uint64 px) {
         return _tryUint64(SPOT_PX, abi.encode(index));
     }
 
+    /// @dev Does not check `requireLive`; guard at your entrypoint with your protocol's freshness policy.
     function spotPx(
         uint32 index
     ) internal view returns (uint64 px) {
@@ -673,6 +693,7 @@ library EL1Read {
         return abi.decode(read(TOKEN_SUPPLY, abi.encode(token), MAX_OUTPUT), (TokenSupply));
     }
 
+    /// @dev Does not check `requireLive`; guard at your entrypoint with your protocol's freshness policy.
     function tryBbo(
         uint32 asset
     ) internal view returns (bool ok, Bbo memory b) {
@@ -681,6 +702,7 @@ library EL1Read {
         if (ok) b = abi.decode(out, (Bbo));
     }
 
+    /// @dev Does not check `requireLive`; guard at your entrypoint with your protocol's freshness policy.
     function bbo(
         uint32 asset
     ) internal view returns (Bbo memory b) {
@@ -689,6 +711,7 @@ library EL1Read {
         if (!ok) revert ReadFailed(BBO, abi.encode(asset));
     }
 
+    /// @dev Does not check `requireLive`; guard at your entrypoint with your protocol's freshness policy.
     function tryAccountMarginSummary(
         uint32 perpDexIndex,
         address user
@@ -698,6 +721,7 @@ library EL1Read {
         if (ok) summary = abi.decode(out, (AccountMarginSummary));
     }
 
+    /// @dev Does not check `requireLive`; guard at your entrypoint with your protocol's freshness policy.
     function accountMarginSummary(
         uint32 perpDexIndex,
         address user
@@ -713,6 +737,7 @@ library EL1Read {
         return abi.decode(_readStatic(CORE_USER_EXISTS, abi.encode(user), OUT_CORE_USER_EXISTS), (bool));
     }
 
+    /// @dev Does not check `requireLive`; guard at your entrypoint with your protocol's freshness policy.
     function borrowLendUserState(address user, uint64 token) internal view returns (BorrowLendUserTokenState memory) {
         return abi.decode(
             _readStatic(BORROW_LEND_USER_STATE, abi.encode(user, token), OUT_BORROW_LEND_USER_STATE),
@@ -720,6 +745,7 @@ library EL1Read {
         );
     }
 
+    /// @dev Does not check `requireLive`; guard at your entrypoint with your protocol's freshness policy.
     function borrowLendReserveState(
         uint64 token
     ) internal view returns (BorrowLendReserveState memory) {
@@ -817,6 +843,7 @@ library EL1Read {
         if (!ok) revert ReadFailed(DISPATCHER, abi.encodeCall(IElysiumDispatcher.at, (BBO, height, abi.encode(asset))));
     }
 
+    /// @dev Does not check `requireLive`; guard at your entrypoint with your protocol's freshness policy.
     function tryFundingRate(
         uint32 perp
     ) internal view returns (bool ok, Funding memory latest) {
@@ -825,6 +852,7 @@ library EL1Read {
         if (ok) latest = abi.decode(out, (Funding));
     }
 
+    /// @dev Does not check `requireLive`; guard at your entrypoint with your protocol's freshness policy.
     function fundingRate(
         uint32 perp
     ) internal view returns (Funding memory latest) {
@@ -833,6 +861,7 @@ library EL1Read {
         if (!ok) revert ReadFailed(DISPATCHER, abi.encodeCall(IElysiumDispatcher.fundingRate, (perp)));
     }
 
+    /// @dev Does not check `requireLive`; guard at your entrypoint with your protocol's freshness policy.
     function tryFundingInfo(
         uint32 perp
     ) internal view returns (bool ok, bytes32 coin, uint64 first, uint64 next, uint64 height) {
@@ -841,6 +870,7 @@ library EL1Read {
         if (ok) (coin, first, next, height) = abi.decode(out, (bytes32, uint64, uint64, uint64));
     }
 
+    /// @dev Does not check `requireLive`; guard at your entrypoint with your protocol's freshness policy.
     function fundingInfo(
         uint32 perp
     ) internal view returns (bytes32 coin, uint64 first, uint64 next, uint64 height) {
@@ -877,18 +907,21 @@ library EL1Read {
 
     // --------------------------------------------------------- 8. Elysium extended reads (0x8F0–0x8FF)
 
+    /// @dev Does not check `requireLive`; guard at your entrypoint with your protocol's freshness policy.
     function tryL2Book(uint32 asset, uint8 side, uint64 page) internal view returns (bool ok, Level[] memory levels) {
         bytes memory out;
         (ok, out) = _tryArray(L2_BOOK, abi.encode(asset, side, page), OUT_L2_BOOK_PAGE, 96);
         if (ok) levels = abi.decode(out, (Level[]));
     }
 
+    /// @dev Does not check `requireLive`; guard at your entrypoint with your protocol's freshness policy.
     function l2Book(uint32 asset, uint8 side, uint64 page) internal view returns (Level[] memory levels) {
         bool ok;
         (ok, levels) = tryL2Book(asset, side, page);
         if (!ok) revert ReadFailed(L2_BOOK, abi.encode(asset, side, page));
     }
 
+    /// @dev Does not check `requireLive`; guard at your entrypoint with your protocol's freshness policy.
     function tryL2BookInfo(
         uint32 asset
     ) internal view returns (bool ok, uint8 pxDecimals, uint8 szDecimals, uint64 bidLevels, uint64 askLevels) {
@@ -897,6 +930,7 @@ library EL1Read {
         if (ok) (pxDecimals, szDecimals, bidLevels, askLevels) = abi.decode(out, (uint8, uint8, uint64, uint64));
     }
 
+    /// @dev Does not check `requireLive`; guard at your entrypoint with your protocol's freshness policy.
     function l2BookInfo(
         uint32 asset
     ) internal view returns (uint8 pxDecimals, uint8 szDecimals, uint64 bidLevels, uint64 askLevels) {
@@ -1047,6 +1081,7 @@ library EL1Read {
         if (!ok) revert ReadFailed(ORDER_BY_CLOID, abi.encode(user, asset, cloid));
     }
 
+    /// @dev Does not check `requireLive`; guard at your entrypoint with your protocol's freshness policy.
     function tryOpenOrders(
         address user,
         uint32 asset,
@@ -1058,6 +1093,7 @@ library EL1Read {
         if (ok) (orders, height, truncated) = abi.decode(out, (Order[], uint64, bool));
     }
 
+    /// @dev Does not check `requireLive`; guard at your entrypoint with your protocol's freshness policy.
     function openOrders(
         address user,
         uint32 asset,
@@ -1068,6 +1104,7 @@ library EL1Read {
         if (!ok) revert ReadFailed(OPEN_ORDERS, abi.encode(user, asset, limit));
     }
 
+    /// @dev Does not check `requireLive`; guard at your entrypoint with your protocol's freshness policy.
     function tryUserOpenOrders(
         address user,
         uint32 start,
@@ -1079,6 +1116,7 @@ library EL1Read {
         if (ok) (orders, height, total) = abi.decode(out, (OpenOrder[], uint64, uint32));
     }
 
+    /// @dev Does not check `requireLive`; guard at your entrypoint with your protocol's freshness policy.
     function userOpenOrders(
         address user,
         uint32 start,
