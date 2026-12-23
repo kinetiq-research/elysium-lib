@@ -57,9 +57,11 @@ cast call 0x0000000000000000000000000000000000000806 \
   --rpc-url "$ELYSIUM_RPC"
 ```
 
+If the `0x806` call reverts `EL1ReadUnavailable(2)` while `status()` answers, the RPC node has no HyperCore source configured: see [RPC without a HyperCore source](PRECOMPILES.md#rpc-without-a-hypercore-source).
+
 On-chain rules:
 1. **Guard liveness at the entrypoint:** Typed readers do not call `requireLive` internally. Call `EL1Read.requireLive(maxCoreAgeMs)` (trading/quoting) or `EL1Read.requireLiveWithGrace(maxCoreAgeMs, gracePeriodSeconds)` (liquidations/borrowing).
-2. **Declare reads on transactions (Pure EIP-2930):** For any transaction reading `0x800`–`0x8FF` (except `0x809`), run `eth_createAccessList`, check for errors, and keep the returned access list (including `0x0E16` keys) through `eth_estimateGas` and submission. Limits: **256 slots, 32 fast reads, 8 heavy reads**.
+2. **Declare reads on transactions (Pure EIP-2930):** For any transaction reading `0x800`–`0x8FF` (except `0x809`), run `eth_createAccessList`, check for errors, and keep the returned access list (including `0x0E16` keys) through `eth_estimateGas` and submission. Limits: **256 slots, 32 fast reads, 8 heavy reads**. If your RPC reverts `EL1ReadUnavailable(2)` on simulations, it has no HyperCore source (see [RPC without a HyperCore source](PRECOMPILES.md#rpc-without-a-hypercore-source)).
 
 See [examples/QuickstartReader.sol](../examples/QuickstartReader.sol) and [docs/PRECOMPILES.md](PRECOMPILES.md).
 
