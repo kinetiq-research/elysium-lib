@@ -63,6 +63,14 @@ forge test -vvv
 forge test --fork-url https://rpc.elysium.kinetiq.xyz --match-contract ElysiumTokenLibForkTest -vvv
 ```
 
+## Security
+
+See [SECURITY.md](SECURITY.md) for private vulnerability disclosure instructions (`security@kinetiq.xyz`) and [kinetiq.xyz/docs/audits](https://kinetiq.xyz/docs/audits) for published Kinetiq protocol audits. Contracts and libraries in this repository are provided "as is" under the MIT License without warranty of any kind.
+
+## Contributing
+
+Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## License
 
-MIT (`SPDX-License-Identifier: MIT`).
+[MIT](LICENSE) (`SPDX-License-Identifier: MIT`).
