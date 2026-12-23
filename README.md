@@ -39,18 +39,18 @@ optimizer = true
 optimizer_runs = 200
 ```
 
-See [docs/QUICKSTART.md](docs/QUICKSTART.md) and [examples/](examples/) for a complete end-to-end guide.
+See [Quickstart](docs/QUICKSTART.md) and [examples/](examples/) for a complete end-to-end guide.
 
 ## Documentation
 
 | Guide | Scope |
 |---|---|
-| [docs/QUICKSTART.md](docs/QUICKSTART.md) | Install, `EL1Read` smoke checks, account linking, callback quoting, and reconciliation |
-| [docs/PRECOMPILES.md](docs/PRECOMPILES.md) | `EL1Read` gas schedule, liveness guards, integer scales, and Pure EIP-2930 reads |
-| [docs/EL1WRITE.md](docs/EL1WRITE.md) | `EL1Write` lanes, 25 `EL1Actions` encoders, callback escrow, and rate limits |
-| [docs/FILL_STREAMS.md](docs/FILL_STREAMS.md) | `FillStreamLib` integration patterns, delivery invariants (R1–R4), and wiring |
-| [docs/CORE_TOKEN_REGISTRY.md](docs/CORE_TOKEN_REGISTRY.md) | `HyperCore <-> HyperEVM <-> Elysium` mapping and token registration |
-| [docs/CORE_ACCOUNT.md](docs/CORE_ACCOUNT.md) | `CoreAccount` + `ElysiumCoreLinked` spec, permissions, and bridging |
+| [Quickstart](docs/QUICKSTART.md) | Install, `EL1Read` smoke checks, account linking, callback quoting, and reconciliation |
+| [Precompiles](docs/PRECOMPILES.md) | `EL1Read` gas schedule, liveness guards, integer scales, and Pure EIP-2930 reads |
+| [EL1Write](docs/EL1WRITE.md) | `EL1Write` lanes, 25 `EL1Actions` encoders, callback escrow, and rate limits |
+| [Fill Streams](docs/FILL_STREAMS.md) | `FillStreamLib` integration patterns, delivery invariants (R1–R4), and wiring |
+| [Core Token Registry](docs/CORE_TOKEN_REGISTRY.md) | `HyperCore <-> HyperEVM <-> Elysium` mapping and token registration |
+| [Core Account](docs/CORE_ACCOUNT.md) | `CoreAccount` + `ElysiumCoreLinked` spec, permissions, and bridging |
 
 ## Development
 
@@ -65,7 +65,7 @@ forge test --fork-url https://rpc.elysium.kinetiq.xyz --match-contract ElysiumTo
 
 ## Security
 
-See [SECURITY.md](SECURITY.md) for private vulnerability disclosure instructions (`security@kinetiq.xyz`) and [kinetiq.xyz/docs/audits](https://kinetiq.xyz/docs/audits) for published Kinetiq protocol audits. Contracts and libraries in this repository are provided "as is" under the MIT License without warranty of any kind.
+See [SECURITY.md](SECURITY.md) for private vulnerability disclosure instructions (`security@kinetiq.xyz`) and [audits](https://kinetiq.xyz/docs/audits) for published Kinetiq protocol audits. Contracts and libraries in this repository are provided "as is" under the MIT License without warranty of any kind.
 
 ## Contributing
 
