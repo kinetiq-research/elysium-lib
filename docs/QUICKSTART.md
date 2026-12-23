@@ -28,7 +28,13 @@ git submodule update --init --recursive
 
 Pinned submodules: `lib/forge-std` (`429be6ed`, `v1.18.0`), `lib/openzeppelin-contracts` (`56a3de2c`), `lib/openzeppelin-contracts-upgradeable` (`c9f48f0d`, `v5.6.0`), `lib/solady` (`017c8fcf`, `v0.1.27`).
 
-Add to `foundry.toml` (remappings inherit automatically from `remappings.txt`):
+Add to your project's `remappings.txt` (required: because the library has nested submodules, Forge auto-maps `elysium-lib/` to the repo root rather than `src/`):
+
+```txt
+elysium-lib/=lib/elysium-lib/src/
+```
+
+Add to `foundry.toml`:
 
 ```toml
 [profile.default]
