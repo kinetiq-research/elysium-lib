@@ -1,106 +1,150 @@
-# Elysium CoreWriter Reference (`EL1Write`)
+# Writing to HyperCore (`EL1Write`)
 
-## Precompiles & Storage Scope
+`EL1Write` lets an Elysium smart contract place orders, manage margin, and run account actions directly on HyperCore — without holding a private key.
 
-Elysium exposes **three** `EL1Write` precompiles (none is HyperEVM's `0x3333333333333333333333333333333333333333`):
+## How It Works
 
-| Precompile | Constant | Address | Role |
+1. **Link your HyperCore account:** Your Elysium contract registers which HyperCore account it controls (`coreAccount`), and that HyperCore account approves an enclave-derived API wallet ("agent") to sign actions on its behalf.
+2. **Emit an action:** Your contract encodes a HyperCore action with `EL1Actions` and calls an `EL1Write` precompile on Elysium (`EL1Write.CANONICAL`).
+3. **Enclave executes on HyperCore:** The Elysium signing enclave watches emitted intents, signs the action with your approved API agent, and submits it to HyperCore.
+4. **Optional callbacks back to Elysium:** If you request callbacks, the enclave signs the execution outcome (**verdict**) — and optionally ongoing **fill reports** for resting orders — and delivers them back to your contract.
+
+> **Not HyperEVM's `CoreWriter`:** Elysium's `EL1Write` precompiles live at `0x0000000000000000000000000000000000003333`–`3335`, whereas HyperEVM's `CoreWriter` lives at `0x3333333333333333333333333333333333333333`. `EL1Write` supports all agent-signable HyperCore actions (orders, modifies, batches, margin, HIP-4 outcomes, sub-accounts); master-only actions like `spotSend` or `vaultTransfer` run through your HyperEVM [`CoreAccount`](CORE_ACCOUNT.md).
+
+## Precompiles
+
+| Precompile | Constant | Address | What it does |
 |---|---|---|---|
-| Canonical lane | `EL1Write.CANONICAL` | `0x0000000000000000000000000000000000003333` | Sequencer-feed proof lane |
-| Attested lane | `EL1Write.ATTESTED` | `0x0000000000000000000000000000000000003334` | DVN-attested proof lane |
-| Shared registry | `EL1Write.REGISTRY` | `0x0000000000000000000000000000000000003335` | Shared account links, callback cost quotes, pricing params, `lanes()` / `isLane()` |
+| Canonical lane | `EL1Write.CANONICAL` | `0x0000000000000000000000000000000000003333` | **Default lane** — fast sequencer-feed execution |
+| Attested lane | `EL1Write.ATTESTED` | `0x0000000000000000000000000000000000003334` | Alternative lane using DVN-attested proofs |
+| Shared registry | `EL1Write.REGISTRY` | `0x0000000000000000000000000000000000003335` | Stores your HyperCore account link and quotes callback fees |
 
-- **Shared on `0x3335` (`REGISTRY`):** HyperCore account links (`EL1Write.setLink`, `advanceHighestR`, `linkOf`, `coreAccountOf`), callback pricing parameters, and `callbackCost` / `callbackCostOf` / `fillCallbackCost`.
-- **Per-lane on `0x3333` / `0x3334`:** submitter leases (`declareSubmitter` / `followOperator`), callback escrow (`fundCallbacks`, `withdrawCallbacks`, `callbackBalanceOf`, `callbackRefundableOf`), `intentId` derivation (`elysium-intent-id/v1`), and `Intent` emission logs.
+- **Which lane should I use?** Use `EL1Write.CANONICAL` unless you specifically need DVN-attested delivery.
+- **Shared vs. per-lane state:** Your HyperCore account link (`REGISTRY`) is shared across both lanes. Your callback HYPE escrow (`fundCallbacks` / `withdrawCallbacks`) and intent IDs are isolated per lane.
 
 ## Account Setup
 
-1. **Link a HyperCore account (on `0x3335`):** call `EL1Write.setLink(epoch, highestR, coreAccount)` from your contract, and approve the enclave's derived agent on HyperCore for `coreAccount`.
-   - `epoch` and `highestR` are `uint32` (224-bit link word; wider words revert `LinkEpochOutOfRange`, zero `core` reverts `LinkCoreAccountZero`).
-   - `highestR` can never decrease; changing `coreAccount` requires strictly increasing `highestR` (`IndexNotMonotonic`).
-2. **Submitter lease:** accounts default to following the lane's operator (`FOLLOW_OPERATOR`) unless pinned or revoked via `declareSubmitter(instance, notBeforeParent)` (using parent-chain `block.number`, strictly in the future).
+**Recommended:** Pair your Elysium contract with a HyperEVM [`CoreAccount`](CORE_ACCOUNT.md) and inherit `ElysiumCoreLinked`. It handles linking, agent derivation, and agent rotation automatically.
 
-## Supported Actions (`EL1Actions`)
+If you are linking manually (e.g. to an existing HyperCore account you manage offchain):
 
-Every encoder produces `version(1) || uint24 id (BE) || abi.encode(params)` using dense action numbering:
+1. **Approve the enclave agent on HyperCore first**, then call `EL1Write.setLink(epoch, highestR, coreAccount)` from your Elysium contract:
+   - `coreAccount`: the HyperCore account executing your actions.
+   - `epoch`: the active enclave key generation (start with the current network epoch; only increases on an enclave key migration).
+   - `highestR`: your agent rotation counter. Increment it whenever you rotate your API agent (`EL1Write.advanceHighestR(newR)`) or switch to a new `coreAccount` — older agent indices are retired permanently and can never be reused.
+2. **Keep your agent fresh:** HyperCore API-wallet approvals expire (up to ~180 days from approval; remaining validity observed as short as ~60 days) and are also dropped if your HyperCore account balance hits zero. Because neither Elysium nor the enclave can see `validUntil`, monitor `extraAgents.validUntil` offchain and rotate periodically via `CoreAccount.rotateAndSync` ahead of expiry (see [CORE_ACCOUNT.md](CORE_ACCOUNT.md#42-enclave-agent-rotation--elysium-sync)).
+3. **Submitter selection (optional):** By default, contracts automatically follow the lane's active operator (`FOLLOW_OPERATOR`) — no configuration is needed unless you want to pin a specific enclave instance with `declareSubmitter`.
 
-| Category | Encoder | Action ID | Words | Notes |
-|---|---|---|---|---|
-| Orders & lending | `limitOrder` | `1` | 7 | `limitPx` & `sz` are `1e8` (see `ElysiumTokenLib`); `tif` ∈ `{1=ALO, 2=GTC, 3=IOC}`; `cloid == 0` auto-filled with `EL1Write.cloidFor(intentId)` |
-| | `cancelByOid` | `10` | 2 | |
-| | `cancelByCloid` | `11` | 2 | `cloid == 0` is a no-op on HyperCore |
-| | `borrowLend` | `15` | 3 | `0 = supply`, `1 = withdraw` |
-| | `modifyOrder` | `0x010000` | 9 | Replaces `targetCloid`; replacement `cloid == 0` auto-filled; `expiresAfter` Unix ms (`0` = none) |
-| Batches (1–39, IP weight 1) | `batchCancelByCloid` | `0x010100` | `1 + 2n` | |
-| | `batchCancelByOid` | `0x010101` | `1 + 2n` | |
-| | `batchLimitOrder` | `0x010102` | `1 + 7n` | Zero element cloids become `EL1Write.batchCloid(intentId, i)` |
-| | `batchModify` | `0x010103` | `1 + 8n` | 8-word `IEL1Write.ModifyElem` (no per-element deadline) |
-| | `batchLimitOrderDeadline` | `0x010104` | `2 + 7n` | One non-zero `uint64 expiresAfter` (Unix ms) for the whole batch |
-| | `batchModifyDeadline` | `0x010105` | `2 + 8n` | One non-zero `uint64 expiresAfter` (Unix ms) for the whole batch |
-| Transfers & margin | `usdClassTransfer` | `7` | 2 | `ntl` in USD `1e6` (`ElysiumTokenLib.usdcWeiToPerp`); enclave signs as `agentSendAsset` |
-| | `setAbstraction` | `16` | 2 | `1 = disabled`, `2 = unifiedAccount`, `3 = portfolioMargin` (`agentSetAbstraction`) |
-| | `updateLeverage` | `0x010001` | 3 | Enclave rejects `leverage == 0` |
-| | `updateIsolatedMargin` | `0x010002` | 4 | `ntli` in USD `1e6` |
-| | `subAccountTransfer` | `0x010004` | 3 | `usd` in USD `1e6` |
-| | `subAccountSpotTransfer` | `0x010005` | 4 | Spot `wei` |
-| | `agentSendAsset` | `0x01000a` | 6 | Perp dex = `0`, spot dex = `type(uint32).max` |
-| HIP-4 outcomes | `splitOutcome`, `mergeOutcome`, `mergeQuestion`, `negateOutcome` | `17` | 4 | Trade outcome sides via `ElysiumTokenLib.outcomeSideAssetId(outcome, side)` |
-| Account config | `scheduleCancel` / `unsetScheduledCancel` | `0x010003` | 1 | `timeMs` Unix ms (`0` = unset) |
-| | `createSubAccount` | `0x010006` | 1 | 1–32 printable ASCII (`0x21`–`0x7e`) |
-| | `claimRewards` | `0x010007` | 0 | 4-byte envelope only |
-| | `setReferrer` | `0x010008` | 1 | 1–32 printable ASCII (`0x21`–`0x7e`) |
-| | `toggleBigBlocks` | `0x010009` | 1 | |
-| | `requestEvmContract` | `0x01000b` | 3 | `int8 evmExtraWeiDecimals` sign-extended |
+## Encoding & Emitting Actions
 
-## Emit Tiers & Callback Escrow
+Encode any HyperCore action with `EL1Actions` and submit it to a lane:
 
-- **Fire-and-forget:** `lane.emitIntent(action)` or fused batch helpers (`batchPlace`, `batchModify`, `batchPlaceWithDeadline`, `batchModifyWithDeadline`, `batchCancelByCloid`, `batchCancelByOid`).
-- **With confirmations (`0..64`):** `lane.emitIntentWithConfirmations(action, confirmations)`.
-- **Full options (confirmations, barrier, verdict & fill callbacks):** `lane.emitIntentWithOptions{value: ...}(action, opts)` (selector `0x06972d5e`).
+```solidity
+import {EL1Actions} from "elysium-lib/libraries/el1write/EL1Actions.sol";
+import {EL1Write} from "elysium-lib/libraries/el1write/EL1Write.sol";
 
-### Quoting, Reserving & Refunds
-- **`callbackTo` must be `address(this)` (the emitting contract) or `address(0)`** — any other address reverts `CallbackNotToCaller`.
-- **Set a positive `opts.callbackGasPrice` (`>= REGISTRY.minCallbackGasPrice()`) before quoting:** quoting with `0` or a price below the floor reverts `CallbackGasPriceBelowFloor` (matching the lane emit check).
-- Quote exact on-chain minimums in the same frame via `EL1Write.quoteCallback(action, opts)`:
-  - Calls `REGISTRY.callbackCostOf(action, callbackGasLimit, gasPrice)` (exact for scalar `324B` and `n`-element batch `548 + 128n` verdicts) and `REGISTRY.fillCallbackCost(fillGasLimit, gasPrice)` (`388B` fill reports).
-  - Reserves `opts.maxVerdictFee + opts.maxFillFee * fillCopies` from escrow (`CallbackEscrowReserved`). Underpriced caps revert (`VerdictFeeTooLow` / `FillFeeTooLow`).
-- **Recommended headroom (integrator-chosen):** `EL1Write.quoteCallback` returns the bare `1.0x` on-chain protocol minimum, whereas the off-chain deliverer sizes delivery transactions with a `9/8` (`1.125x`) L1 poster-price margin and holds any callback whose worst-case delivery cost exceeds `maxVerdictFee` or `maxFillFee` (batch verdicts are especially sensitive because L1 data gas is a larger share of their quote).
-  - Set `opts.callbackGasPrice` to at least **`1.5x–2x` `REGISTRY.minCallbackGasPrice()`** (or live base fee + priority buffer).
-  - Set `opts.maxVerdictFee` and `opts.maxFillFee` to **`1.5x`** the quoted `vCost` / `fCost` (strictly `> 1.125x` to clear the deliverer's `9/8` poster margin plus any L1 data-price jitter between emit and delivery), and reserve `opts.maxVerdictFee + opts.maxFillFee * fillCopies`.
-  - After delivery, the collector bills actual gas used and refunds all unused reserve back to your escrow (`CallbackEscrowRefunded`, tracked in `callbackRefundableOf`), so headroom only temporarily locks extra escrow without increasing settled cost.
+// Fire-and-forget GTC limit order (leaving cloid == 0 auto-derives EL1Write.cloidFor(intentId))
+bytes memory action = EL1Actions.limitOrder(
+    asset,          // unified asset ID (perp, spot, HIP-3 perp, or outcome side)
+    true,           // isBuy
+    limitPx1e8,     // price in 1e8 fixed-point (see ElysiumTokenLib)
+    sz1e8,          // size in 1e8 fixed-point
+    false,          // reduceOnly
+    EL1Actions.TIF_GTC,
+    0               // cloid (0 = auto-derived)
+);
+bytes32 intentId = EL1Write.CANONICAL.emitIntent(action);
+```
 
-## Sealed Callbacks (`IEL1WriteCallback`, `VerdictLib`, `ElysiumCoreLinked`, `FillStreamLib`)
+There are three ways to emit:
 
-Implement `IEL1WriteCallback` (or individual `IEL1WriteVerdictReceiver`, `IEL1WriteBatchVerdictReceiver`, `IEL1WriteFillReceiver`). Each rule below closes a way an honest verdict is refused, lost, or applied twice. The README has a complete receiver.
+- **Fire-and-forget:** `lane.emitIntent(action)` — or the fused batch helpers (`batchPlace`, `batchModify`, `batchPlaceWithDeadline`, `batchModifyWithDeadline`, `batchCancelByCloid`, `batchCancelByOid`).
+- **With confirmation delay (`0..64` blocks):** `lane.emitIntentWithConfirmations(action, confirmations)`.
+- **With callbacks & fill reports:** `lane.emitIntentWithOptions{value: ...}(action, opts)` — lets you request execution verdicts, resting-order fill reports, confirmation depth, and ordering barriers.
 
-**1. Verify the signature, never `msg.sender`.** Anyone may relay a signed verdict; deliveries usually come from `VerdictDispatcher`, which batches many. For relay authentication, the signature is the only check that means anything:
-- `VerdictLib.requireSignedBy(agent, intentId, status, coreHeight, filledSz, signature)` (or `VerdictLib.recover(...)`)
-- `VerdictLib.requireBatchSignedBy(agent, intentId, status, coreHeight, statuses, keys, oids, filledSzs, signature)` (or `VerdictLib.recoverBatch(...)`)
-- `VerdictLib.decodeFill(fill)` + `VerdictLib.requireFillSignedBy(agent, intentId, fill, signature)` (or `VerdictLib.recoverFill(...)`)
+## Callbacks & Fee Escrow
 
-Unfamiliar nonzero statuses (scalar, batch, or element) are signature-verified over the **raw wire status** first and then treated as `Unknown` (`STATUS_UNKNOWN` / `EL_UNKNOWN` via `VerdictLib.statusOrUnknown`, `batchStatusOrUnknown`, `elementStatusOrUnknown`, or `FillStreamLib.settle` / `note*Batch`). Zero is always rejected.
+When you request callbacks via `emitIntentWithOptions`, you pre-pay for delivery in HYPE — either inline via `{value: ...}` or ahead of time via `lane.fundCallbacks(address(this))`. The lane reserves your fee cap at emit time, bills only the actual gas used on delivery, and refunds the rest back to your escrow (`callbackRefundableOf`, withdrawable via `withdrawCallbacks`).
+
+### Quoting Fees
+
+1. **Send callbacks to yourself:** Set `opts.callbackTo = address(this)` (any other non-zero address reverts).
+2. **Pick a gas price above the floor:** Set `opts.callbackGasPrice` to at least **`1.5x–2x` `EL1Write.REGISTRY.minCallbackGasPrice()`** *before* calling `quoteCallback` (quoting with `0` or below the floor reverts).
+3. **Quote and add `1.5x` fee-cap headroom:**
+   ```solidity
+   (uint256 vCost, uint256 fCost,) = EL1Write.quoteCallback(action, opts);
+   opts.maxVerdictFee = (vCost * 3) / 2;
+   opts.maxFillFee = (fCost * 3) / 2; // if requesting fill reports
+   ```
+   `quoteCallback` returns the bare `1.0x` on-chain minimum (sizing both scalar and batch verdicts plus any requested fill copies). Adding `1.5x` headroom clears the off-chain deliverer's `9/8` (`1.125x`) data-fee margin and short-term fee jitter so callbacks aren't held back; unused reserve is always refunded.
+
+## Handling Callbacks Safely
+
+Implement `IEL1WriteCallback` (or only the hooks you need: `IEL1WriteVerdictReceiver`, `IEL1WriteBatchVerdictReceiver`, `IEL1WriteFillReceiver`). For working end-to-end receivers, see [examples/QuickstartTrader.sol](../examples/QuickstartTrader.sol) and [test/helpers/FillStreamReceiver.sol](../test/helpers/FillStreamReceiver.sol).
+
+Follow these five rules so callbacks can never be forged, replayed, starved, or misread:
+
+### 1. Authenticate by signature, never `msg.sender`
+Anyone can relay a signed callback (in production, `VerdictDispatcher` batches deliveries for many contracts). Never check `msg.sender` — verify the enclave agent's signature instead:
+- Scalar verdict: `VerdictLib.requireSignedBy(agent, intentId, status, coreHeight, filledSz, signature)`
+- Batch verdict: `VerdictLib.requireBatchSignedBy(agent, intentId, status, coreHeight, statuses, keys, oids, filledSzs, signature)`
+- Fill report: `VerdictLib.decodeFill(fill)` + `VerdictLib.requireFillSignedBy(agent, intentId, fill, signature)`
+
+Unfamiliar nonzero statuses (e.g. new future status codes) are signature-verified over the **raw wire status** first and then normalized to `Unknown` via `VerdictLib.statusOrUnknown` / `batchStatusOrUnknown` / `elementStatusOrUnknown` (or `FillStreamLib`). Zero is always rejected.
 
 > **Host-witnessed fill reports (`onFillVerdict`):** Unlike HyperCore-attested `EL1Read` state, every field of a signed fill report (`VerdictLib.Fill`, including `px`, `sz`, `cumSz`, `cumQuote`, `FILL_CROSSED`, and `FILL_TERMINAL`) is **the executor host's word**, bounded by the enclave only against the order chain it subscribed (price checked on the limit side only; `cumSz` bounded by the chain's additive `cum_bound`, which widens across modifies). Do **not** pay out proceeds or release value from fill-report totals alone, and cross-check with `EL1Read.orderByCloid` / `openOrders` / `userFills` before settling proceeds or assuming `TERMINAL` means nothing rests (see [FILL_STREAMS.md](FILL_STREAMS.md#trust-boundary-host-witnessed-fill-fields)).
 
-**2. Record the agent at emit, use `placedBy` for fills, and rotate ahead of expiry.**
-- The enclave signs every verdict of an intent with the agent of the link word the lane copied into its `Intent` log at emission (`epoch << 192 | highestR << 160 | core`). A rotation, an epoch migration or a relink changes the agent for later intents only. Verdicts of earlier intents, and fill reports of orders placed before the change, keep arriving under the earlier agent for as long as the orders rest.
-- **HyperCore agent approvals expire** (up to ~180 days from approval; remaining validity observed as short as ~60 days) and are also dropped if the HyperCore account balance hits zero. Because neither Elysium nor the enclave can observe `validUntil`, an expired agent fails silently on HyperCore until rotated — monitor `extraAgents.validUntil` offchain and rotate periodically via `CoreAccount.rotateAndSync` ahead of expiry (see [CORE_ACCOUNT.md](CORE_ACCOUNT.md#42-enclave-agent-rotation--elysium-sync)).
-- `ElysiumCoreLinked.onAgentRotated` updates `currentAgent` and records each rotated agent in `knownAgents` automatically when the HyperEVM `CoreAccount` rotation sync lands.
-- In the emitting transaction, record the active agent for every place and modify intent with `_recordIntentAgent(intentId)`.
-- In `onVerdict` and `onBatchVerdict`, verify against `_activeIntentAgent(intentId)` (or `VerdictLib.recover*` + `_requireIntentAgent(intentId, signer)`). This binds each intent strictly to its emit-time agent and rejects unemitted intent IDs.
-- In `onFillVerdict`, decode `fill` first (`VerdictLib.decodeFill(fill)`) and verify against `_activeIntentAgent(f.placedBy)` — **not `intentId`** — because a fill report is signed by the agent of the intent (`f.placedBy`) that placed the resting order (which may be a post-rotation modify).
-- If an old agent key ever needs to be invalidated, remove it via `_revokeAgent(agent)` from a gated admin function (stale rotation tickets cannot resurrect a revoked agent, and `_activeIntentAgent` immediately stops returning it).
+### 2. Bind each intent to the agent active at emit time
+The enclave signs every verdict of an intent with the agent that was active when that intent was emitted — rotating your agent only affects *future* intents, while resting orders keep receiving verdicts and fills under their earlier agent.
+- In the emitting transaction, record the active agent with `_recordIntentAgent(intentId)` (from `ElysiumCoreLinked`, which updates `currentAgent` and `knownAgents` automatically on `onAgentRotated`).
+- In `onVerdict` / `onBatchVerdict`, verify against `_activeIntentAgent(intentId)`.
+- In `onFillVerdict`, decode `fill` first and verify against **`_activeIntentAgent(f.placedBy)`** — **not `intentId`** — because a fill report is signed by the agent of the intent (`f.placedBy`) that placed the currently resting order (such as a post-rotation modify).
+- If an old agent key ever needs to be invalidated, call `_revokeAgent(agent)` from a gated admin function.
 
-**3. Apply each delivery once (`FillStreamLib`).** A signed verdict is public calldata, and its signature binds only `(chainId, receiver, intentId, fields)`, so anyone can deliver it again. [FILL_STREAMS.md](FILL_STREAMS.md) explains the library, when you need all of it, and how to wire it.
-- **Settle each intent once.** A scalar `STATUS_UNKNOWN` (or a verified unfamiliar nonzero scalar status) may be replaced once, and only by `STATUS_ACCEPTED` or `STATUS_REJECTED`. `FillStreamLib.settle`, `notePlace`, `noteModify`, `notePlaceBatch` and `noteModifyBatch` enforce this and revert `AlreadySettled` on anything else.
-- **A batch's `Refused`, `Shed`, `NotSubmitted` and `Unknown` arrive through scalar `onVerdict`**, not `onBatchVerdict`, so a contract that emits batches needs both callbacks. A batch's `Unknown` is final in practice: the enclave never replaces it, so reconcile each element by cloid.
-- **Apply each fill report once per `(intentId, seq)`.** `FillStreamLib.applyFill` (or `onFill`) reverts `FillAlreadySeen` on a repeated `seq`. It also applies the stream rules R2–R4 (position is a running max, reports on never-rested elements are ignored, `TERMINAL` ends the stream), and needs `expectModify(placeId, element, modifyId)` in the transaction that emits each modify. Indexers listening for fill events should subscribe to `FillAccepted` and `FillIgnored`.
+### 3. Apply each delivery once (`FillStreamLib`)
+Signed callbacks are public calldata, so anyone can replay them. Use [`FillStreamLib`](FILL_STREAMS.md) for replay protection and cumulative fill tracking:
+- **Verdicts settle once:** A scalar `STATUS_UNKNOWN` (or normalized unfamiliar nonzero status) may be replaced once by `STATUS_ACCEPTED` or `STATUS_REJECTED`; every other duplicate reverts `AlreadySettled`.
+- **Implement `onVerdict` even for batches:** Batch-level failures (`Refused`, `Shed`, `NotSubmitted`, `Unknown`) arrive through scalar `onVerdict`, not `onBatchVerdict`. A batch's `Unknown` is never replaced — reconcile each element by cloid.
+- **Fills apply once per `(intentId, seq)`:** `FillStreamLib.applyFill` reverts `FillAlreadySeen` on duplicates and enforces monotonic fill totals and modify tracking (`expectModify` at modify emit).
 
-**4. Check gas before you settle.** The signature does not bind the gas a relayer offers. If you settle and then run your reaction in a `try`, a relayer can offer just enough gas for the settle and let the reaction run out of gas. The verdict is then settled with its reaction lost, and your replay guard refuses the honest delivery that follows. Call `VerdictLib.requireGas(VerdictLib.forwardable(reactionGas, overhead))` before settling. Measure `overhead` (everything between the check and the reaction's first statement on the costliest branch); don't estimate it.
+### 4. Check remaining gas before settling
+Relayers control how much gas they forward to your callback. If you mark a verdict settled and then run your reaction inside a `try`, a relayer can forward just enough gas to settle while starving the reaction — permanently locking out the honest retry. Call `VerdictLib.requireGas(VerdictLib.forwardable(reactionGas, overhead))` *before* settling, using measured `overhead` for your costliest branch.
 
-**5. Keep a timeout on every pending intent.**
-- On silence, `STATUS_UNKNOWN` (`6`), or `STOPPED` (`8`, verified as an unfamiliar nonzero status and treated as `STATUS_UNKNOWN`), check open orders and fills through `EL1Read` before retrying. `STATUS_NOT_SUBMITTED` (`4`) is retry-safe under the sealed enclave.
-- Some intents get no verdict at all, and a delivery that is mined and reverts is terminal: it is not resent. The two are distinguishable onchain. `VerdictDispatcher` logs `Delivered(index, ok = false, ...)` for a call that reverted, and `Unattempted(index)` for an item it skipped and will resend in a later batch. The reverted verdict stays public in the delivery's calldata, so once your receiver is fixed you can relay it yourself.
+### 5. Keep a timeout and reconcile via `EL1Read`
+- On silence, `STATUS_UNKNOWN` (`6`), or an unfamiliar status like `STOPPED` (`8`), check `EL1Read.orderByCloid`, `openOrders`, and `userFills` before retrying (remember `orderByCloid`'s bounded retention window — see [QUICKSTART.md](QUICKSTART.md#5-callbacks--reconciliation)). Only `STATUS_NOT_SUBMITTED` (`4`) means the enclave never submitted the action.
+- A callback delivery that mines and reverts is **not resent** by `VerdictDispatcher` (it logs `Delivered(index, ok = false, ...)` vs. `Unattempted(index)` for skipped items that will be retried). Because the signed verdict remains public in the transaction calldata, you can replay it yourself once your receiver issue is fixed.
+
+## Supported Actions (`EL1Actions`)
+
+Every encoder returns `version(1) || uint24 actionId (BE) || abi.encode(params)`.
+
+| Category | Encoder | Action ID | Notes |
+|---|---|---|---|
+| **Orders & lending** | `limitOrder` | `1` | `limitPx` & `sz` in `1e8` (see `ElysiumTokenLib`); `tif` ∈ `{1=ALO, 2=GTC, 3=IOC}`; `cloid == 0` auto-fills `EL1Write.cloidFor(intentId)` |
+| | `cancelByOid` | `10` | Cancel resting order by HyperCore `oid` |
+| | `cancelByCloid` | `11` | Cancel resting order by `cloid` (`0` is a no-op on HyperCore) |
+| | `borrowLend` | `15` | `0 = supply`, `1 = withdraw` |
+| | `modifyOrder` | `0x010000` | Replaces `targetCloid`; replacement `cloid == 0` auto-fills; `expiresAfter` Unix ms (`0` = none) |
+| **Batches** (1–39 items, IP weight 1) | `batchCancelByCloid` | `0x010100` | Batch cancel by `(asset, cloid)` |
+| | `batchCancelByOid` | `0x010101` | Batch cancel by `(asset, oid)` |
+| | `batchLimitOrder` | `0x010102` | Zero element cloids become `EL1Write.batchCloid(intentId, i)` |
+| | `batchModify` | `0x010103` | Uses `IEL1Write.ModifyElem` (no per-element deadline) |
+| | `batchLimitOrderDeadline` | `0x010104` | Single non-zero `uint64 expiresAfter` (Unix ms) for the whole batch |
+| | `batchModifyDeadline` | `0x010105` | Single non-zero `uint64 expiresAfter` (Unix ms) for the whole batch |
+| **Transfers & margin** | `usdClassTransfer` | `7` | Move `ntl` USDC (`1e6`, `ElysiumTokenLib.usdcWeiToPerp`) between spot and perp |
+| | `setAbstraction` | `16` | `1 = disabled`, `2 = unifiedAccount`, `3 = portfolioMargin` |
+| | `updateLeverage` | `0x010001` | Enclave rejects `leverage == 0` |
+| | `updateIsolatedMargin` | `0x010002` | Add/remove `ntli` in USD `1e6` |
+| | `subAccountTransfer` | `0x010004` | Move `usd` (`1e6`) perp balance to/from sub-account |
+| | `subAccountSpotTransfer` | `0x010005` | Move spot `wei` to/from sub-account |
+| | `agentSendAsset` | `0x01000a` | Transfer across DEXes (`0` = perp, `type(uint32).max` = spot) |
+| **HIP-4 outcomes** | `splitOutcome`, `mergeOutcome`, `mergeQuestion`, `negateOutcome` | `17` | Trade outcome sides via `ElysiumTokenLib.outcomeSideAssetId(outcome, side)` |
+| **Account config** | `scheduleCancel` / `unsetScheduledCancel` | `0x010003` | Dead-man's switch in Unix ms (`0` = unset) |
+| | `createSubAccount` | `0x010006` | 1–32 printable ASCII (`0x21`–`0x7e`) |
+| | `claimRewards` | `0x010007` | No parameters |
+| | `setReferrer` | `0x010008` | 1–32 printable ASCII (`0x21`–`0x7e`) |
+| | `toggleBigBlocks` | `0x010009` | Toggle HyperEVM big blocks for this account |
+| | `requestEvmContract` | `0x01000b` | Request HyperCore ↔ HyperEVM token link (`int8 evmExtraWeiDecimals`) |
 
 ## HyperCore Request Budget & Batching
 
