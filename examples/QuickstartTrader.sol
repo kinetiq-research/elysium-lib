@@ -113,9 +113,11 @@ contract QuickstartTrader is IEL1WriteVerdictReceiver, IEL1WriteFillReceiver {
 
     // --------------------------------------------------------- 2. Guarded Read + Quote + Emit
 
-    /// @notice Places a GTC limit order priced at the live `1e8` mark price with sealed verdict & optional fill callbacks.
+    /// @notice Places a GTC limit order priced at the live `1e8` mark price (rounded to a valid HyperCore tick) with
+    ///         sealed verdict & optional fill callbacks.
     /// @dev Pass `callbackGasPrice >= REGISTRY.minCallbackGasPrice()`. When sending this tx, populate `tx.accessList`
-    ///      via `eth_createAccessList` because it reads `EL1Read` (`markPx` + `perpAssetInfo`).
+    ///      via `eth_createAccessList` because it reads `EL1Read` (`markPx` + `perpAssetInfo`). Converts `perp` index
+    ///      to unified `asset` via `ElysiumTokenLib.perpAsset(perp)` so HIP-3 perps never collide with spot IDs.
     function placeLimitOrderAtMark(
         uint32 perp,
         bool isBuy,
@@ -123,12 +125,20 @@ contract QuickstartTrader is IEL1WriteVerdictReceiver, IEL1WriteFillReceiver {
         uint64 callbackGasPrice,
         uint8 maxFills
     ) external payable onlyOwner returns (bytes32 intentId, uint128 cloid, uint256 totalReserve) {
-        // 1. Guard oracle freshness once at the entrypoint, then read the 1e8 mark price.
+        // 1. Guard oracle freshness once at the entrypoint, then read and tick-round the 1e8 mark price.
         EL1Read.requireLive(MAX_CORE_AGE_MS);
-        uint64 limitPx1e8 = ElysiumTokenLib.markPx1e8(perp);
+        bytes memory action;
+        {
+            uint64 limitPx1e8 = ElysiumTokenLib.roundPxToTick1e8(
+                ElysiumTokenLib.markPx1e8(perp), EL1Read.perpAssetInfo(perp).szDecimals, false, !isBuy
+            );
+            require(limitPx1e8 > 0, "QuickstartTrader: zero limitPx");
 
-        // 2. Encode the order with cloid == 0 so the precompile fills EL1Write.cloidFor(intentId).
-        bytes memory action = EL1Actions.limitOrder(perp, isBuy, limitPx1e8, sz1e8, false, EL1Actions.TIF_GTC, 0);
+            // 2. Convert perp index -> unified asset ID and encode with cloid == 0 so the precompile fills cloidFor(intentId).
+            action = EL1Actions.limitOrder(
+                ElysiumTokenLib.perpAsset(perp), isBuy, limitPx1e8, sz1e8, false, EL1Actions.TIF_GTC, 0
+            );
+        }
 
         // 3. Build options with a positive callbackGasPrice (>= 2x floor recommended) BEFORE quoting.
         uint256 recommendedGasPrice = EL1Write.REGISTRY.minCallbackGasPrice() * 2;

@@ -29,6 +29,15 @@ contract ElysiumTokenLibConversionsCaller {
         return ElysiumTokenLib.perpToUsdcWei(perpAmount);
     }
 
+    function roundPxToTick1e8(
+        uint64 px1e8,
+        uint8 szDecimals,
+        bool isSpotMarket,
+        bool roundUp
+    ) external pure returns (uint64) {
+        return ElysiumTokenLib.roundPxToTick1e8(px1e8, szDecimals, isSpotMarket, roundUp);
+    }
+
     function spotAssetId(
         uint32 spotIndex
     ) external pure returns (uint32) {
@@ -207,6 +216,98 @@ contract ElysiumTokenLibConversionsTest is EL1ReadTestBase {
         mockSpotPx(107, 25_500_000);
 
         assertEq(ElysiumTokenLib.spotPx1e8(107), 2_550_000_000); // $25.50 at 1e8 for limitOrder
+    }
+
+    function test_roundPxToTick1e8_sigFigsDecimalsAndIntegerExemption() public {
+        // Zero stays zero
+        assertEq(caller.roundPxToTick1e8(0, 5, false, false), 0);
+        assertEq(caller.roundPxToTick1e8(0, 5, false, true), 0);
+
+        // 6-sig-fig non-integer perp prices (e.g. BTC szDecimals = 5 -> maxDec = 1, 5-sig-fig forces $1 ticks >= $10k)
+        assertEq(caller.roundPxToTick1e8(4_717_150_000_000, 5, false, false), 4_717_100_000_000); // $47,171.5 -> $47,171
+        assertEq(caller.roundPxToTick1e8(4_717_150_000_000, 5, false, true), 4_717_200_000_000); // $47,171.5 -> $47,172
+        assertEq(caller.roundPxToTick1e8(9_500_050_000_000, 5, false, false), 9_500_000_000_000); // $95,000.5 -> $95,000
+        assertEq(caller.roundPxToTick1e8(9_500_050_000_000, 5, false, true), 9_500_100_000_000); // $95,000.5 -> $95,001
+
+        // >= $100,000: integer exemption preserves $1 ticks (NOT coarsened to $10)
+        assertEq(caller.roundPxToTick1e8(10_543_250_000_000, 5, false, false), 10_543_200_000_000); // $105,432.5 -> $105,432
+        assertEq(caller.roundPxToTick1e8(10_543_250_000_000, 5, false, true), 10_543_300_000_000); // $105,432.5 -> $105,433
+        assertEq(caller.roundPxToTick1e8(10_543_200_000_000, 5, false, false), 10_543_200_000_000); // exact integer unchanged
+
+        // Mid-range perp (SOL szDecimals = 2 -> maxDec = 4, but 5 sig figs at $81.xxxx requires $0.001 ticks)
+        assertEq(caller.roundPxToTick1e8(8_123_450_000, 2, false, false), 8_123_400_000); // $81.2345 -> $81.234
+        assertEq(caller.roundPxToTick1e8(8_123_450_000, 2, false, true), 8_123_500_000); // $81.2345 -> $81.235
+
+        // Decimal-cap bound (perp szDecimals = 4 -> maxDec = 2 -> $0.01 ticks even though 5 sig figs allows $0.0001)
+        assertEq(caller.roundPxToTick1e8(123_456_000, 4, false, false), 123_000_000); // $1.23456 -> $1.23
+        assertEq(caller.roundPxToTick1e8(123_456_000, 4, false, true), 124_000_000); // $1.23456 -> $1.24
+
+        // Spot market (maxDecCap = 8): szDecimals = 2 -> maxDec = 6 ($0.000001 ticks); $0.00123456 -> 5 sig figs ($0.0000001) -> maxDec $0.000001
+        assertEq(caller.roundPxToTick1e8(123_456, 2, true, false), 123_400); // $0.00123456 -> $0.001234
+        assertEq(caller.roundPxToTick1e8(123_456, 2, true, true), 123_500); // $0.00123456 -> $0.001235
+        // Spot szDecimals = 0 -> maxDec = 8 (1e0 step), 5 sig figs caps $0.123456 at $0.12345
+        assertEq(caller.roundPxToTick1e8(12_345_600, 0, true, false), 12_345_000);
+        assertEq(caller.roundPxToTick1e8(12_345_600, 0, true, true), 12_346_000);
+
+        // Power-of-10 rollover on roundUp lands cleanly on 1 sig fig
+        assertEq(caller.roundPxToTick1e8(999_995_000_000, 0, false, true), 1_000_000_000_000); // $9,999.95 -> $10,000
+        assertEq(caller.roundPxToTick1e8(9_999_950_000, 2, false, true), 10_000_000_000); // $99.9995 -> $100
+
+        // Sub-tick prices: floor -> 0, ceil -> 1 tick
+        assertEq(caller.roundPxToTick1e8(50, 0, false, false), 0);
+        assertEq(caller.roundPxToTick1e8(50, 0, false, true), 100);
+
+        // Invalid szDecimals reverts InvalidDecimals
+        vm.expectRevert(abi.encodeWithSelector(ElysiumTokenLib.InvalidDecimals.selector, uint8(7), uint8(6)));
+        caller.roundPxToTick1e8(1e8, 7, false, false);
+        vm.expectRevert(abi.encodeWithSelector(ElysiumTokenLib.InvalidDecimals.selector, uint8(9), uint8(8)));
+        caller.roundPxToTick1e8(1e8, 9, true, false);
+
+        // Overflow on roundUp near type(uint64).max reverts AmountExceedsUint64
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                ElysiumTokenLib.AmountExceedsUint64.selector, ((uint256(type(uint64).max) + 1e8 - 1) / 1e8) * 1e8
+            )
+        );
+        caller.roundPxToTick1e8(type(uint64).max, 0, false, true);
+    }
+
+    function testFuzz_roundPxToTick1e8_satisfiesHyperCoreRules(
+        uint64 px1e8,
+        uint8 szDecimals,
+        bool isSpotMarket
+    ) public pure {
+        uint8 maxDecCap = isSpotMarket ? 8 : 6;
+        szDecimals = uint8(bound(szDecimals, 0, maxDecCap));
+        // Keep away from uint64.max overflow on roundUp
+        px1e8 = uint64(bound(px1e8, 1, type(uint64).max - 1e8));
+
+        uint64 floored = ElysiumTokenLib.roundPxToTick1e8(px1e8, szDecimals, isSpotMarket, false);
+        uint64 ceiled = ElysiumTokenLib.roundPxToTick1e8(px1e8, szDecimals, isSpotMarket, true);
+
+        assertLe(floored, px1e8);
+        assertGe(ceiled, px1e8);
+        if (floored > 0) _assertValidHyperCoreTick(floored, szDecimals, isSpotMarket);
+        _assertValidHyperCoreTick(ceiled, szDecimals, isSpotMarket);
+    }
+
+    function _assertValidHyperCoreTick(uint64 px1e8, uint8 szDecimals, bool isSpotMarket) internal pure {
+        uint8 maxDecCap = isSpotMarket ? 8 : 6;
+        uint256 qDec = 10 ** uint256(8 - (maxDecCap - szDecimals));
+        assertEq(uint256(px1e8) % qDec, 0, "violates maxDecimals");
+
+        // Integer prices (multiples of 1e8) are exempt from the 5-significant-figure rule.
+        if (uint256(px1e8) % 1e8 == 0) return;
+
+        // Strip trailing zeros and count significant digits.
+        uint256 v = px1e8;
+        while (v % 10 == 0) v /= 10;
+        uint256 sigFigs = 0;
+        while (v > 0) {
+            sigFigs++;
+            v /= 10;
+        }
+        assertLe(sigFigs, 5, "violates 5 sig figs");
     }
 
     // --------------------------------------------------------- asset ID & fill/funding unit helpers

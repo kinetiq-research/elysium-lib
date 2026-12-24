@@ -9,9 +9,13 @@ import {CoreAccount} from "../src/contracts/hyperevm/CoreAccount.sol";
 import {CoreAccountFactory} from "../src/contracts/hyperevm/CoreAccountFactory.sol";
 import {ICoreAccount} from "../src/interfaces/ICoreAccount.sol";
 import {EL1Read} from "../src/libraries/EL1Read.sol";
+import {ElysiumTokenLib} from "../src/libraries/ElysiumTokenLib.sol";
+import {EL1Actions} from "../src/libraries/el1write/EL1Actions.sol";
 import {EL1Write} from "../src/libraries/el1write/EL1Write.sol";
 import {FillStreamLib} from "../src/libraries/el1write/FillStreamLib.sol";
 import {VerdictLib} from "../src/libraries/el1write/VerdictLib.sol";
+import {IEL1Write} from "../src/interfaces/IEL1Write.sol";
+import {Vm} from "forge-std/Vm.sol";
 import {EL1ReadTestBase} from "./helpers/EL1ReadTestBase.sol";
 import {EL1WriteTestBase} from "./helpers/EL1WriteTestBase.sol";
 
@@ -340,5 +344,116 @@ contract ExamplesTest is EL1ReadTestBase, EL1WriteTestBase {
         vm.prank(owner);
         vm.expectRevert(CoreLinkedProtocol.CoreLinkAlreadyInitialized.selector);
         standalone.linkExistingCoreAccount(1, deployedCore);
+    }
+
+    function test_examples_hip3PerpAssetIdAndTickRounding() public {
+        // HIP-3 perp on dex 1, index 107 -> perpIdx = 10_107, unified asset = 110_107 (NOT spot 10_107!)
+        uint32 hip3Perp = 10_107;
+        uint32 hip3Asset = ElysiumTokenLib.perpAsset(hip3Perp);
+        assertEq(hip3Asset, 110_107);
+
+        pinLive(800);
+        mockCoreUserExists(CORE_ACCOUNT, true);
+        mockPerpAssetInfo(hip3Perp, EL1Read.PerpAssetInfo("HIP3BTC", 1, 5, 20, false));
+        // 6-sig-fig non-integer mark price: $47,171.5 (raw 471_715 at 10^(6-5) = 10^1)
+        mockMarkPx(hip3Perp, 471_715);
+        mockOraclePx(hip3Perp, 471_715);
+
+        // 1. QuickstartReader.midOrOraclePx must read BBO at unified asset 110_107, never spot 10_107
+        {
+            mockBbo(hip3Perp, 250_000, 260_000); // poisoned spot 10_107 BBO (~$25)
+            mockBbo(hip3Asset, 471_700, 471_720); // real HIP-3 perp BBO (~$47,171)
+            (uint64 mid, bool fromBbo) = reader.midOrOraclePx(hip3Perp);
+            assertTrue(fromBbo);
+            assertEq(mid, 471_710);
+        }
+
+        // 2. QuickstartTrader.placeLimitOrderAtMark emits unified asset 110_107 and tick-rounded prices
+        {
+            trader.configureLink(1, 1, CORE_ACCOUNT, agent1);
+            trader.fundEscrow{value: 1 ether}();
+
+            // Buy floors $47,171.5 -> $47,171.0
+            vm.recordLogs();
+            (, uint128 buyCloid,) = trader.placeLimitOrderAtMark(hip3Perp, true, 1e8, 2 gwei, 0);
+            assertEq(
+                _lastIntentPayload(vm.getRecordedLogs()),
+                EL1Actions.limitOrder(hip3Asset, true, 4_717_100_000_000, 1e8, false, EL1Actions.TIF_GTC, buyCloid)
+            );
+
+            // Sell ceils $47,171.5 -> $47,172.0
+            vm.recordLogs();
+            (, uint128 sellCloid,) = trader.placeLimitOrderAtMark(hip3Perp, false, 1e8, 2 gwei, 0);
+            assertEq(
+                _lastIntentPayload(vm.getRecordedLogs()),
+                EL1Actions.limitOrder(hip3Asset, false, 4_717_200_000_000, 1e8, false, EL1Actions.TIF_GTC, sellCloid)
+            );
+        }
+
+        // 3. CoreLinkedProtocol uses unified asset 110_107 across placeLimitOrder, placeLimitOrderFromMark,
+        //    cancelLimitOrder, and verifyOrderOnCore, and rounds 6-sig-fig markPx even when tickPx1e8 == 0.
+        {
+            CoreLinkedProtocol proto = new CoreLinkedProtocol(address(this), 1, address(0), CORE_ACCOUNT);
+            vm.prank(proto.aliasedCoreAccount());
+            proto.onAgentRotated(1, 1, agent1);
+
+            (uint256 reserve,) = proto.quoteOrderReserve(2 gwei);
+
+            vm.recordLogs();
+            (, uint128 directCloid,) =
+                proto.placeLimitOrder{value: reserve}(hip3Perp, true, 4_700_000_000_000, 1e8, 2 gwei);
+            assertEq(
+                _lastIntentPayload(vm.getRecordedLogs()),
+                EL1Actions.limitOrder(hip3Asset, true, 4_700_000_000_000, 1e8, false, EL1Actions.TIF_GTC, directCloid)
+            );
+
+            vm.recordLogs();
+            (, uint128 cloid, uint64 limitPx1e8,) =
+                proto.placeLimitOrderFromMark{value: reserve}(hip3Perp, true, 10_000, 0, 1e8, 2 gwei);
+            assertEq(limitPx1e8, 4_717_100_000_000);
+            assertEq(
+                _lastIntentPayload(vm.getRecordedLogs()),
+                EL1Actions.limitOrder(hip3Asset, true, 4_717_100_000_000, 1e8, false, EL1Actions.TIF_GTC, cloid)
+            );
+
+            // verifyOrderOnCore reads unified asset 110_107
+            {
+                EL1Read.Order memory openOrd = EL1Read.Order({
+                    cloid: cloid,
+                    oid: 88,
+                    isBuy: true,
+                    sz: 100_000,
+                    limitPx: 471_710,
+                    state: EL1Read.ORDER_STATE_OPEN,
+                    status: EL1Read.STATUS_OPEN,
+                    origSz: 100_000,
+                    filledSz: 0,
+                    statusHeight: 800
+                });
+                mockOrderByCloid(CORE_ACCOUNT, hip3Asset, cloid, true, openOrd, 800, 1_699_996_400_000);
+                (bool working, EL1Read.Order memory gotOrd,,) = proto.verifyOrderOnCore(hip3Perp, cloid);
+                assertTrue(working);
+                assertEq(gotOrd.oid, 88);
+            }
+
+            // cancelLimitOrder encodes unified asset 110_107
+            vm.recordLogs();
+            proto.cancelLimitOrder{value: reserve}(hip3Perp, cloid, 2 gwei);
+            assertEq(_lastIntentPayload(vm.getRecordedLogs()), EL1Actions.cancelByCloid(hip3Asset, cloid));
+        }
+    }
+
+    function _lastIntentPayload(
+        Vm.Log[] memory logs
+    ) internal pure returns (bytes memory payload) {
+        bytes32 sig = IEL1Write.Intent.selector;
+        for (uint256 i = logs.length; i > 0; i--) {
+            if (logs[i - 1].topics.length > 0 && logs[i - 1].topics[0] == sig) {
+                (,,,,,, payload) =
+                    abi.decode(logs[i - 1].data, (uint256, uint256, bytes32, bytes32, address, uint64, bytes));
+                return payload;
+            }
+        }
+        revert("Intent log not found");
     }
 }

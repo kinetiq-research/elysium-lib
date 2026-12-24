@@ -336,32 +336,74 @@ library ElysiumTokenLib {
         return _toUint64(uint256(perpAmount) * uint256(USDC_SPOT_TO_PERP_FACTOR));
     }
 
-    // --------------------------------------------------------- 6. CoreWriter (1e8) prices
+    // --------------------------------------------------------- 6. CoreWriter (1e8) prices & tick rounding
 
-    /// @notice Perp mark price in **`1e8` fixed-point**, ready for `EL1Actions.limitOrder` / `modifyOrder`.
+    /// @notice Raw perp mark price in **`1e8` fixed-point**.
     /// @dev Does not check `EL1Read.requireLive`; guard at your entrypoint with your protocol's freshness policy.
+    ///      Raw mark prices can exceed HyperCore's 5-significant-figure / `maxDecimals` order tick rule (e.g.
+    ///      `$47,171.5`); pass through {roundPxToTick1e8} before submitting to `EL1Actions.limitOrder` / `modifyOrder`.
     function markPx1e8(
         uint32 perp
     ) internal view returns (uint64) {
         return _toUint64(uint256(EL1Read.markPx(perp)) * _perpPxScale(perp));
     }
 
-    /// @notice Perp oracle price in **`1e8` fixed-point**, ready for `EL1Actions.limitOrder` / `modifyOrder`.
+    /// @notice Raw perp oracle price in **`1e8` fixed-point**.
     /// @dev Does not check `EL1Read.requireLive`; guard at your entrypoint with your protocol's freshness policy.
+    ///      Pass through {roundPxToTick1e8} before submitting to `EL1Actions.limitOrder` / `modifyOrder`.
     function oraclePx1e8(
         uint32 perp
     ) internal view returns (uint64) {
         return _toUint64(uint256(EL1Read.oraclePx(perp)) * _perpPxScale(perp));
     }
 
-    /// @notice Spot price in **`1e8` fixed-point** (`spotPx * 10**baseSzDecimals`), ready for `EL1Actions.limitOrder`.
+    /// @notice Raw spot price in **`1e8` fixed-point** (`spotPx * 10**baseSzDecimals`).
     /// @dev Does not check `EL1Read.requireLive`; guard at your entrypoint with your protocol's freshness policy.
+    ///      Pass through {roundPxToTick1e8} before submitting to `EL1Actions.limitOrder` / `modifyOrder`.
     function spotPx1e8(
         uint32 spot
     ) internal view returns (uint64) {
         EL1Read.SpotInfo memory sInfo = EL1Read.spotInfo(spot);
         uint8 baseSzDecimals = EL1Read.tokenInfo(uint32(sInfo.tokens[0])).szDecimals;
         return _toUint64(uint256(EL1Read.spotPx(spot)) * (10 ** uint256(baseSzDecimals)));
+    }
+
+    /// @notice Rounds a `1e8` fixed-point price to a valid HyperCore order tick.
+    /// @dev Enforces both HyperCore tick constraints:
+    ///      - At most `(isSpotMarket ? 8 : 6) - szDecimals` decimal places (`szDecimals` must be `<= maxDecCap`).
+    ///      - At most **5 significant figures**, except integer prices (`multiple of 1e8`, e.g. `$100,001`), which
+    ///        HyperCore always allows regardless of significant-figure count.
+    ///      Pass `roundUp = false` (floor) to cap a buy price and `roundUp = true` (ceil) to floor a sell price.
+    ///      Returns `0` when `px1e8 == 0` or when flooring a sub-tick price below one tick; reverts
+    ///      `InvalidDecimals` if `szDecimals > maxDecCap` and `AmountExceedsUint64` if rounding up overflows `uint64`.
+    function roundPxToTick1e8(
+        uint64 px1e8,
+        uint8 szDecimals,
+        bool isSpotMarket,
+        bool roundUp
+    ) internal pure returns (uint64) {
+        if (px1e8 == 0) return 0;
+        uint8 maxDecCap = isSpotMarket ? 8 : 6;
+        if (szDecimals > maxDecCap) revert InvalidDecimals(szDecimals, maxDecCap);
+
+        // Decimal-place tick step in 1e8 units: 10^(8 - (maxDecCap - szDecimals)).
+        uint256 qDec = 10 ** uint256(8 - (maxDecCap - szDecimals));
+
+        // 5-significant-figure tick step in 1e8 units.
+        uint256 v = px1e8;
+        uint256 digits = 0;
+        while (v > 0) {
+            digits++;
+            v /= 10;
+        }
+        uint256 qSig = digits > 5 ? 10 ** (digits - 5) : 1;
+
+        // Clamp step at 1e8 ($1) so >= $100,000 prices keep $1 integer ticks (integers are exempt from 5-sig-fig).
+        uint256 q = qDec > qSig ? qDec : qSig;
+        if (q > 1e8) q = 1e8;
+
+        uint256 rounded = roundUp ? ((uint256(px1e8) + q - 1) / q) * q : (uint256(px1e8) / q) * q;
+        return _toUint64(rounded);
     }
 
     // --------------------------------------------------------- 7. Unified asset ID & fill/funding unit helpers
