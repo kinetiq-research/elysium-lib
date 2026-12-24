@@ -223,6 +223,7 @@ contract EL1WriteTest is EL1WriteTestBase {
         super.setUp();
         agent = vm.addr(AGENT_PK);
         harness = new EL1WriteHarness(agent);
+        harness.setLink(1, 0, address(0xC0DE));
         vm.deal(address(this), 100 ether);
         vm.deal(address(harness), 10 ether);
     }
@@ -270,36 +271,37 @@ contract EL1WriteTest is EL1WriteTestBase {
     // --------------------------------------------------------- shared 0x3335 account link helpers
 
     function test_registryLinkEnforcesMonotonicityAnd224BitRange() public {
+        EL1WriteHarness fresh = new EL1WriteHarness(agent);
         address coreA = address(0xAAAA);
         address coreB = address(0xBBBB);
 
-        harness.setLink(1, 0, coreA);
-        (uint32 epoch, uint32 highestR, address core) = EL1Write.linkOf(address(harness));
+        fresh.setLink(1, 0, coreA);
+        (uint32 epoch, uint32 highestR, address core) = EL1Write.linkOf(address(fresh));
         assertEq(epoch, 1);
         assertEq(highestR, 0);
         assertEq(core, coreA);
-        assertEq(EL1Write.coreAccountOf(address(harness)), coreA);
+        assertEq(EL1Write.coreAccountOf(address(fresh)), coreA);
 
         // Restating same core with same highestR allowed
-        harness.setLink(2, 0, coreA);
-        (epoch, highestR, core) = EL1Write.linkOf(address(harness));
+        fresh.setLink(2, 0, coreA);
+        (epoch, highestR, core) = EL1Write.linkOf(address(fresh));
         assertEq(epoch, 2);
 
         // Changing core without raising highestR reverts IndexNotMonotonic(0, 0)
         vm.expectRevert(abi.encodeWithSelector(IEL1WriteRegistry.IndexNotMonotonic.selector, 0, 0));
-        harness.setLink(2, 0, coreB);
+        fresh.setLink(2, 0, coreB);
 
         // Changing core with strictly higher highestR succeeds
-        harness.setLink(2, 1, coreB);
-        assertEq(EL1Write.coreAccountOf(address(harness)), coreB);
+        fresh.setLink(2, 1, coreB);
+        assertEq(EL1Write.coreAccountOf(address(fresh)), coreB);
 
         // Lowering highestR reverts
         vm.expectRevert(abi.encodeWithSelector(IEL1WriteRegistry.IndexNotMonotonic.selector, 0, 1));
-        harness.setLink(2, 0, coreB);
+        fresh.setLink(2, 0, coreB);
 
         // advanceHighestR updates link on 0x3335
-        harness.advanceHighestR(5);
-        (, highestR,) = EL1Write.linkOf(address(harness));
+        fresh.advanceHighestR(5);
+        (, highestR,) = EL1Write.linkOf(address(fresh));
         assertEq(highestR, 5);
 
         // Zero core reverts LinkCoreAccountZero
@@ -308,13 +310,84 @@ contract EL1WriteTest is EL1WriteTestBase {
                 IEL1WriteRegistry.LinkCoreAccountZero.selector, EL1Write.encodeLink(1, 5, address(0))
             )
         );
-        harness.setLink(1, 5, address(0));
+        fresh.setLink(1, 5, address(0));
 
         // Link wider than 224 bits reverts LinkEpochOutOfRange
         uint256 tooWide = (uint256(1) << 224) | EL1Write.encodeLink(1, 5, coreB);
-        vm.prank(address(harness));
+        vm.prank(address(fresh));
         vm.expectRevert(abi.encodeWithSelector(IEL1WriteRegistry.LinkEpochOutOfRange.selector, tooWide));
         EL1Write.REGISTRY.setLink(tooWide);
+    }
+
+    function test_mockRejectsEmitWithMissingLinkOrSubmitter() public {
+        EL1WriteHarness unlinked = new EL1WriteHarness(agent);
+        vm.deal(address(unlinked), 1 ether);
+        bytes memory action = EL1Actions.claimRewards();
+
+        // 1. Missing link reverts LinkNotSet across emit entrypoints (and before charging callback escrow)
+        vm.expectRevert(abi.encodeWithSelector(IEL1Write.LinkNotSet.selector, address(unlinked)));
+        unlinked.emitCanonical(action);
+
+        vm.prank(address(unlinked));
+        vm.expectRevert(abi.encodeWithSelector(IEL1Write.LinkNotSet.selector, address(unlinked)));
+        EL1Write.CANONICAL.emitIntentWithConfirmations(action, 1);
+
+        IEL1Write.OrderElem[] memory orders = new IEL1Write.OrderElem[](1);
+        orders[0] = IEL1Write.OrderElem(0, true, 100e8, 1e8, false, EL1Actions.TIF_GTC, 0);
+        vm.prank(address(unlinked));
+        vm.expectRevert(abi.encodeWithSelector(IEL1Write.LinkNotSet.selector, address(unlinked)));
+        EL1Write.CANONICAL.batchPlace(orders);
+
+        IEL1Write.IntentOptions memory opts = IEL1Write.IntentOptions({
+            confirmations: 0,
+            callbackTo: address(unlinked),
+            callbackGasLimit: 100_000,
+            callbackGasPrice: 2 gwei,
+            callbackPriorityFee: 0,
+            maxVerdictFee: 0,
+            maxFillFee: 0,
+            blocking: false,
+            maxFills: 0,
+            fillGasLimit: 0,
+            minFillNotional: 0,
+            addFills: 0
+        });
+        (uint256 vCost,,) = EL1Write.quoteCallback(action, opts);
+        opts.maxVerdictFee = vCost;
+        // Note: zero value and zero escrow balance — LinkNotSet must fire BEFORE CallbackEscrowInsufficient
+        vm.expectRevert(abi.encodeWithSelector(IEL1Write.LinkNotSet.selector, address(unlinked)));
+        unlinked.emitCanonicalWithOptions(action, opts);
+
+        // 2. Link the account, then clear the lane's operator submitter -> SubmitterNotSet
+        unlinked.setLink(1, 0, address(0xC0DE));
+        MOCK_CANONICAL.setOperatorSubmitter(bytes32(0));
+
+        vm.expectRevert(abi.encodeWithSelector(IEL1Write.SubmitterNotSet.selector, address(unlinked)));
+        unlinked.emitCanonical(action);
+
+        vm.expectRevert(abi.encodeWithSelector(IEL1Write.SubmitterNotSet.selector, address(unlinked)));
+        unlinked.emitCanonicalWithOptions(action, opts);
+
+        // 3. Declaring an explicit submitter takes effect at notBeforeParent, allowing emits again
+        bytes32 customSubmitter = keccak256("custom-enclave-instance");
+        uint64 activateAt = uint64(block.number) + 2;
+        vm.prank(address(unlinked));
+        EL1Write.CANONICAL.declareSubmitter(customSubmitter, activateAt);
+
+        // Still pending before activateAt -> SubmitterNotSet
+        vm.expectRevert(abi.encodeWithSelector(IEL1Write.SubmitterNotSet.selector, address(unlinked)));
+        unlinked.emitCanonical(action);
+
+        vm.roll(activateAt);
+        assertTrue(unlinked.emitCanonical(action) != bytes32(0));
+
+        // 4. Revoking submitter to bytes32(0) reverts SubmitterNotSet once active
+        uint64 revokeAt = uint64(block.number) + 1;
+        vm.prank(address(unlinked));
+        EL1Write.CANONICAL.declareSubmitter(bytes32(0), revokeAt);
+        vm.roll(revokeAt);
+        vm.expectRevert(abi.encodeWithSelector(IEL1Write.SubmitterNotSet.selector, address(unlinked)));
+        unlinked.emitCanonical(action);
     }
 
     function testFuzz_encodeDecodeLinkRoundTrip(uint32 epoch, uint32 highestR, address core) public pure {

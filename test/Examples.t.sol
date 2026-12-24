@@ -79,7 +79,7 @@ contract ExamplesTest is EL1ReadTestBase, EL1WriteTestBase {
         assertEq(epoch, 1);
         assertEq(highestR, 1);
         assertEq(core, CORE_ACCOUNT);
-        assertEq(submitter, bytes32(0));
+        assertEq(submitter, DEFAULT_OPERATOR_SUBMITTER);
 
         // 2. Pre-fund escrow and emit a GTC order at live mark price with 2 fill slots
         trader.fundEscrow{value: 1 ether}();
