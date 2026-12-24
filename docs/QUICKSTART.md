@@ -21,7 +21,7 @@ This guide walks from a fresh Foundry project to live HyperCore reads, account l
 | `ElysiumAccountFactory` / `CoreAccountFactory` | Pending | `0x4D23afe08Dcc5C482e128918Fc9d88f91AcfD8D7` (same address on Elysium testnet and HyperEVM testnet `998`) |
 | `CoreTokenRegistry` | Pending | `0x1EB4ed82F4997D4f181e9706aeA925AeCbA62B4A` |
 | `VerdictDispatcher` | Pending | `0xBE24C17BD7737129602484D028338d8CA3D6dc64` |
-| Enclave shard pubkeys (`0`–`31`) | Pending | [docs/shards/testnet-99801.json](shards/testnet-99801.json) (`epoch = 0`, `model = 0`) |
+| Enclave shard pubkeys (`0`–`31`) | Pending | [config/shards/testnet-99801.json](../config/shards/testnet-99801.json) (`epoch = 0`, `model = 0`) |
 | Heavy reads (`0x00000000000000000000000000000000000008F0`–`0x00000000000000000000000000000000000008FF`) | Pending | Enabled |
 | Callbacks & escrow refunds | Pending | `0x3335` live (`0.1 gwei` floor); collector pending |
 

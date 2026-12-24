@@ -179,7 +179,7 @@ Canonical factory addresses (`ElysiumAccountFactory` on Elysium and `CoreAccount
 
 | Network | Elysium Chain ID | HyperEVM Chain ID | Factory Pair (`F`) | `CoreAccount` Implementation (HyperEVM) | Enclave Shard Pubkeys |
 |---|---|---|---|---|---|
-| **Testnet** | `99801` | `998` | `0x4D23afe08Dcc5C482e128918Fc9d88f91AcfD8D7` | `0xE2D3138f9fe9Ac023F9037ec5BAf5476597a7F85` | [docs/shards/testnet-99801.json](shards/testnet-99801.json) (`epoch = 0`, `model = 0`, 32 shards) |
+| **Testnet** | `99801` | `998` | `0x4D23afe08Dcc5C482e128918Fc9d88f91AcfD8D7` | `0xE2D3138f9fe9Ac023F9037ec5BAf5476597a7F85` | [config/shards/testnet-99801.json](../config/shards/testnet-99801.json) (`epoch = 0`, `model = 0`, 32 shards) |
 | **Mainnet** | `99901` | `999` | Pending | Pending | Pending |
 
 A complete compiling example and Foundry deployment script live in:
@@ -201,11 +201,11 @@ export OWNER_ACTIONS_ENABLED=false                        # true for guarded lau
 
 > **Why `--skip-simulation` on Elysium:** Elysium's `EL1WriteRegistry` precompile (`0x0000000000000000000000000000000000003335`) stores `0xfe` sentinel bytecode onchain, so Foundry's local REVM fork cannot simulate `setLink`. `DeployCoreAccount.s.sol` mocks `0x3335` during local script collection, and `--skip-simulation --broadcast` lets the live Elysium node estimate and execute it natively. HyperEVM scripts simulate normally.
 
-> **Shard parent key (`SHARD_PARENT_X`, `SHARD_PARENT_Y_ODD`):** `CoreAccount` derives agents from the enclave shard deterministically assigned to its HyperEVM address (`shard = AgentDerivation.shardFor(coreAccount)` in `0..31`). Run Step 1 first to print your shard index, then load that shard's `parentX` and `parentYOdd` from [docs/shards/testnet-99801.json](shards/testnet-99801.json):
+> **Shard parent key (`SHARD_PARENT_X`, `SHARD_PARENT_Y_ODD`):** `CoreAccount` derives agents from the enclave shard deterministically assigned to its HyperEVM address (`shard = AgentDerivation.shardFor(coreAccount)` in `0..31`). Run Step 1 first to print your shard index, then load that shard's `parentX` and `parentYOdd` from [config/shards/testnet-99801.json](../config/shards/testnet-99801.json):
 > ```bash
 > SHARD=4   # replace with the shard index printed in Step 1
-> export SHARD_PARENT_X=$(jq -r ".shards[$SHARD].parentX" docs/shards/testnet-99801.json)
-> export SHARD_PARENT_Y_ODD=$(jq -r ".shards[$SHARD].parentYOdd" docs/shards/testnet-99801.json)
+> export SHARD_PARENT_X=$(jq -r ".shards[$SHARD].parentX" config/shards/testnet-99801.json)
+> export SHARD_PARENT_Y_ODD=$(jq -r ".shards[$SHARD].parentYOdd" config/shards/testnet-99801.json)
 > ```
 > You only pass this once at deploy time (and only update it via `updateShardParent` if the network ever rotates enclave root keys for a new `epoch`).
 
@@ -223,7 +223,7 @@ Use this path for **new** Elysium contracts. Deploying with the same `deployer` 
      --sig "predictSameAddress()" \
      --rpc-url "$ELYSIUM_RPC"
    ```
-   Look up `parentX` and `parentYOdd` for the printed shard (`0..31`) in [docs/shards/testnet-99801.json](shards/testnet-99801.json).
+   Look up `parentX` and `parentYOdd` for the printed shard (`0..31`) in [config/shards/testnet-99801.json](../config/shards/testnet-99801.json).
 
 2. **Activate `A` on HyperCore BEFORE deploying (mandatory anti-squat step):**
    - HyperCore gives every address one exclusive role (`User | Agent | Vault | SubAccount | Missing`), and `approveAgent` needs only the master's signature. If `A` is broadcast onchain while still `Missing`, an outsider can approve `A` as an API wallet of their own HyperCore account — permanently blocking `A` from becoming a HyperCore `User` and bricking the fixed-address pair.
@@ -242,8 +242,8 @@ Use this path for **new** Elysium contracts. Deploying with the same `deployer` 
    - **Direct path (immediate, recommended):** call `CoreAccountFactory(F).deployCoreAccount(userSalt, cfg)` from the same `deployer` EOA:
      ```bash
      SHARD=4   # printed in Step 1
-     export SHARD_PARENT_X=$(jq -r ".shards[$SHARD].parentX" docs/shards/testnet-99801.json)
-     export SHARD_PARENT_Y_ODD=$(jq -r ".shards[$SHARD].parentYOdd" docs/shards/testnet-99801.json)
+     export SHARD_PARENT_X=$(jq -r ".shards[$SHARD].parentX" config/shards/testnet-99801.json)
+     export SHARD_PARENT_Y_ODD=$(jq -r ".shards[$SHARD].parentYOdd" config/shards/testnet-99801.json)
 
      forge script examples/DeployCoreAccount.s.sol:DeployCoreAccount \
        --sig "deploySameAddressHyperEvm()" \
@@ -273,7 +273,7 @@ Use this path when your Elysium contract (`ELYSIUM_ACCOUNT`) is **already deploy
      --sig "predictForExisting()" \
      --rpc-url "$HYPEREVM_RPC"
    ```
-   Look up `parentX` and `parentYOdd` for the printed shard (`0..31`) in [docs/shards/testnet-99801.json](shards/testnet-99801.json).
+   Look up `parentX` and `parentYOdd` for the printed shard (`0..31`) in [config/shards/testnet-99801.json](../config/shards/testnet-99801.json).
 
 3. **Activate the predicted `CoreAccount` address on HyperCore BEFORE deploying:**
    Send at least 1 quote token (e.g., 1 USDC) from an activated HyperCore account to the predicted `CoreAccount` address and confirm `userRole == "user"` before broadcasting Step 4 (same anti-squat rule as Path 1 Step 2).
@@ -281,8 +281,8 @@ Use this path when your Elysium contract (`ELYSIUM_ACCOUNT`) is **already deploy
 4. **Deploy the `CoreAccount` on HyperEVM:**
    ```bash
    SHARD=4   # printed in Step 2
-   export SHARD_PARENT_X=$(jq -r ".shards[$SHARD].parentX" docs/shards/testnet-99801.json)
-   export SHARD_PARENT_Y_ODD=$(jq -r ".shards[$SHARD].parentYOdd" docs/shards/testnet-99801.json)
+   export SHARD_PARENT_X=$(jq -r ".shards[$SHARD].parentX" config/shards/testnet-99801.json)
+   export SHARD_PARENT_Y_ODD=$(jq -r ".shards[$SHARD].parentYOdd" config/shards/testnet-99801.json)
 
    forge script examples/DeployCoreAccount.s.sol:DeployCoreAccount \
      --sig "deployForExistingHyperEvm()" \
