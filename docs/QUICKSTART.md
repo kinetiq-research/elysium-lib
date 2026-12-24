@@ -116,7 +116,7 @@ See [examples/QuickstartTrader.sol](../examples/QuickstartTrader.sol) for the fu
    opts.maxFillFee = (fCost * 3) / 2; // if maxFills > 0
    uint256 totalReserve = opts.maxVerdictFee + opts.maxFillFee * uint256(opts.maxFills);
    ```
-   Fund inline via `{value: totalReserve}` or pre-fund via `EL1Write.CANONICAL.fundCallbacks`. Check balances with `callbackBalanceOf` and `callbackRefundableOf`.
+   Fund inline via `{value: totalReserve}` or pre-fund via `EL1Write.CANONICAL.fundCallbacks`. Inspect available/withdrawable escrow with `callbackBalanceOf` and outstanding unsettled charges with `callbackRefundableOf`.
 4. **Emit, record the emit-time agent & derive `cloid`:**
    ```solidity
    bytes32 intentId = EL1Write.CANONICAL.emitIntentWithOptions{value: totalReserve}(action, opts);
@@ -138,7 +138,7 @@ reserved:    2389170000000000 wei (CallbackEscrowReserved, 1.5x headroom)
 verdictTx:   0xc3419a402d301db5143e582004d304c8c826738e83698ec1fcecf066fb5549f3 (block 592704, status = 1, gasUsed = 859456)
 ```
 
-Unused reserve is tracked in `callbackRefundableOf(account)` and refunded on collector settlement.
+Reserved callback charges are tracked as outstanding in `callbackRefundableOf(account)`; once the collector settles, unused HYPE is credited back to `callbackBalanceOf(account)`, which is what `withdrawCallbacks` withdraws.
 
 ## 5. Callbacks & Reconciliation
 
