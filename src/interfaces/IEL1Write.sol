@@ -14,8 +14,10 @@ interface IEL1Write {
 
     /// @notice Per-intent emission options (`emitIntentWithOptions` selector `0x06972d5e`).
     /// @dev `callbackTo` must be `msg.sender` or `address(0)` (`CallbackNotToCaller`).
-    ///      `maxVerdictFee` and `maxFillFee` are reserved from callback escrow at emit time; unused budget
-    ///      is refunded back to escrow by the collector after delivery (`callbackRefundableOf`).
+    ///      `maxVerdictFee` and `maxFillFee` are deducted from `callbackBalanceOf` at emit time and added
+    ///      to `callbackRefundableOf` (outstanding unsettled charges held by the collector). After delivery,
+    ///      the collector settles by crediting unused HYPE back to `callbackBalanceOf` (withdrawable via
+    ///      `withdrawCallbacks`) and reducing `callbackRefundableOf` by `refunded + retired`.
     struct IntentOptions {
         uint8 confirmations;
         address callbackTo;
@@ -201,15 +203,28 @@ interface IEL1Write {
 
     // --------------------------------------------------------- callback escrow
 
+    /// @notice Credits `msg.value` to `account`'s available escrow (`callbackBalanceOf`).
     function fundCallbacks(
         address account
     ) external payable;
+
+    /// @notice Withdraws `amount` HYPE from `msg.sender`'s available escrow (`callbackBalanceOf`).
+    /// @dev Only uncharged balance (including refunds already settled by the collector) is withdrawable;
+    ///      outstanding charges tracked in `callbackRefundableOf` cannot be withdrawn directly.
     function withdrawCallbacks(
         uint256 amount
     ) external;
+
+    /// @notice Available, uncharged HYPE escrow for `account` on this lane.
+    /// @dev Drawn from on emit, credited back when the collector settles unused callback fees, and
+    ///      withdrawable via {withdrawCallbacks}.
     function callbackBalanceOf(
         address account
     ) external view returns (uint256 balance);
+
+    /// @notice Outstanding, unsettled callback charges for `account` currently held by the collector.
+    /// @dev Increases when fees are reserved at emit and decreases on collector settlement (as unused HYPE
+    ///      is refunded back into {callbackBalanceOf} and spent fees are retired). Not directly withdrawable.
     function callbackRefundableOf(
         address account
     ) external view returns (uint256 refundable);

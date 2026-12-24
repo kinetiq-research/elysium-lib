@@ -96,12 +96,16 @@ contract QuickstartTrader is IEL1WriteVerdictReceiver, IEL1WriteFillReceiver {
         EL1Write.CANONICAL.fundCallbacks{value: msg.value}(address(this));
     }
 
+    /// @notice Withdraws available HYPE from `callbackBalanceOf(address(this))` (including settled refunds).
     function withdrawEscrow(
         uint256 amount
     ) external onlyOwner {
         EL1Write.CANONICAL.withdrawCallbacks(amount);
     }
 
+    /// @return available  Uncharged escrow in `callbackBalanceOf` (withdrawable via `withdrawEscrow`).
+    /// @return refundable Outstanding unsettled charges in `callbackRefundableOf` held by the collector
+    ///                    (not directly withdrawable; unused portion returns to `available` on settlement).
     function escrowStatus() external view returns (uint256 available, uint256 refundable) {
         available = EL1Write.CANONICAL.callbackBalanceOf(address(this));
         refundable = EL1Write.CANONICAL.callbackRefundableOf(address(this));

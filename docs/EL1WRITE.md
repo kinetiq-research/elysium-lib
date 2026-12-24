@@ -64,7 +64,10 @@ There are three ways to emit:
 
 ## Callbacks & Fee Escrow
 
-When you request callbacks via `emitIntentWithOptions`, you pre-pay for delivery in HYPE — either inline via `{value: ...}` or ahead of time via `lane.fundCallbacks(address(this))`. The lane reserves your fee cap at emit time, bills only the actual gas used on delivery, and refunds the rest back to your escrow (`callbackRefundableOf`, withdrawable via `withdrawCallbacks`).
+When you request callbacks via `emitIntentWithOptions`, you pre-pay for delivery in HYPE — either inline via `{value: ...}` or ahead of time via `lane.fundCallbacks(address(this))`. Each lane tracks two separate escrow counters per account:
+
+- **`callbackBalanceOf(account)` (available & withdrawable):** Uncharged HYPE on the lane. Emits draw from it, `withdrawCallbacks(amount)` withdraws from it, and the collector credits unused fee refunds **back into `callbackBalanceOf`** after settlement.
+- **`callbackRefundableOf(account)` (outstanding unsettled charges):** Total reserved callback charges currently held by the collector awaiting settlement. It goes **up** at emit time and goes **down** when the collector settles (refunding unused HYPE back to `callbackBalanceOf` and retiring actual gas spent). You cannot withdraw `callbackRefundableOf` directly.
 
 ### Quoting Fees
 
