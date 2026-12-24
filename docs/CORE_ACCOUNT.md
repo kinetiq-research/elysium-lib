@@ -36,7 +36,19 @@ The address `F` no longer proves which code is at `F`, so the deployment itself 
 
 1. **Caller-bound salt is mandatory.** Otherwise anyone could place their own contract at `F` on a chain where it is not yet deployed: on Elysium, a factory that hands out arbitrary `A`s, which then pass `deployFromElysium`'s `l2ToL1Sender() == A` check; on HyperEVM, arbitrary code at users' addresses.
 2. **Deploy both sides together.** Until `F` exists on a chain, the deployer key decides what code goes there. Once both exist, the key has no further power (code at `F` can never be replaced).
-3. **Verify code hashes.** Integrators should check `F`'s runtime code hash on each chain against the published `ElysiumAccountFactory` / `CoreAccountFactory` hashes (the `CoreAccountFactory` hash includes its `coreAccountImplementation` immutable).
+3. **Verify code hashes.** Integrators should check `F`'s runtime code hash on each chain against the published `ElysiumAccountFactory` / `CoreAccountFactory` hashes in [§1.3](#13-deployed-code-hashes) (the `CoreAccountFactory` hash includes its `coreAccountImplementation` immutable).
+
+### 1.3 Deployed Code Hashes
+
+`keccak256` of the runtime code at each address (`cast keccak $(cast code <address> --rpc-url <rpc>)`; Elysium also serves `cast codehash`). Mainnet: not yet deployed.
+
+| Contract | Chain | Address | Runtime code hash |
+|---|---|---|---|
+| `ElysiumAccountFactory` | Elysium Testnet (`99801`) | `0x4D23afe08Dcc5C482e128918Fc9d88f91AcfD8D7` | `0x135cadec4c4b203bc3c949317aefa536fb11cbe81495bc45a1102293628fa0fc` |
+| `CoreAccountFactory` | HyperEVM Testnet (`998`) | `0x4D23afe08Dcc5C482e128918Fc9d88f91AcfD8D7` | `0x1badc63d9140cb60fef7a286eddaccbc47cb02cb9f1415c95e291179fe9c8de0` |
+| `CoreAccount` implementation | HyperEVM Testnet (`998`) | `0xE2D3138f9fe9Ac023F9037ec5BAf5476597a7F85` | `0x8fc58baba350c11d0fc4a0397d183b7719b2149182b94f0fda2e032670265dfc` |
+
+Built from this repository at `0980338` with solc `0.8.28`, `evm_version = "cancun"`, optimizer `200` runs and `bytecode_hash = "none"` (no metadata hash in the runtime code). The `CoreAccountFactory` was deployed with `coreAccountImplementation = 0xE2D3138f9fe9Ac023F9037ec5BAf5476597a7F85`.
 
 ---
 
