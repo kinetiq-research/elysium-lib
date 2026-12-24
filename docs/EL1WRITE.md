@@ -73,15 +73,18 @@ Every encoder produces `version(1) || uint24 id (BE) || abi.encode(params)` usin
 
 Implement `IEL1WriteCallback` (or individual `IEL1WriteVerdictReceiver`, `IEL1WriteBatchVerdictReceiver`, `IEL1WriteFillReceiver`). Each rule below closes a way an honest verdict is refused, lost, or applied twice. The README has a complete receiver.
 
-**1. Verify the signature, never `msg.sender`.** Anyone may relay a signed verdict; deliveries usually come from `VerdictDispatcher`, which batches many. The signature is the only check that means anything:
+**1. Verify the signature, never `msg.sender`.** Anyone may relay a signed verdict; deliveries usually come from `VerdictDispatcher`, which batches many. For relay authentication, the signature is the only check that means anything:
 - `VerdictLib.requireSignedBy(agent, intentId, status, coreHeight, filledSz, signature)` (or `VerdictLib.recover(...)`)
 - `VerdictLib.requireBatchSignedBy(agent, intentId, status, coreHeight, statuses, keys, oids, filledSzs, signature)` (or `VerdictLib.recoverBatch(...)`)
 - `VerdictLib.decodeFill(fill)` + `VerdictLib.requireFillSignedBy(agent, intentId, fill, signature)` (or `VerdictLib.recoverFill(...)`)
 
 Unfamiliar nonzero statuses (scalar, batch, or element) are signature-verified over the **raw wire status** first and then treated as `Unknown` (`STATUS_UNKNOWN` / `EL_UNKNOWN` via `VerdictLib.statusOrUnknown`, `batchStatusOrUnknown`, `elementStatusOrUnknown`, or `FillStreamLib.settle` / `note*Batch`). Zero is always rejected.
 
-**2. Record the agent at emit, and use `placedBy` for fills.**
+> **Host-witnessed fill reports (`onFillVerdict`):** Unlike HyperCore-attested `EL1Read` state, every field of a signed fill report (`VerdictLib.Fill`, including `px`, `sz`, `cumSz`, `cumQuote`, `FILL_CROSSED`, and `FILL_TERMINAL`) is **the executor host's word**, bounded by the enclave only against the order chain it subscribed (price checked on the limit side only; `cumSz` bounded by the chain's additive `cum_bound`, which widens across modifies). Do **not** pay out proceeds or release value from fill-report totals alone, and cross-check with `EL1Read.orderByCloid` / `openOrders` / `userFills` before settling proceeds or assuming `TERMINAL` means nothing rests (see [FILL_STREAMS.md](FILL_STREAMS.md#trust-boundary-host-witnessed-fill-fields)).
+
+**2. Record the agent at emit, use `placedBy` for fills, and rotate ahead of expiry.**
 - The enclave signs every verdict of an intent with the agent of the link word the lane copied into its `Intent` log at emission (`epoch << 192 | highestR << 160 | core`). A rotation, an epoch migration or a relink changes the agent for later intents only. Verdicts of earlier intents, and fill reports of orders placed before the change, keep arriving under the earlier agent for as long as the orders rest.
+- **HyperCore agent approvals expire** (up to ~180 days from approval; remaining validity observed as short as ~60 days) and are also dropped if the HyperCore account balance hits zero. Because neither Elysium nor the enclave can observe `validUntil`, an expired agent fails silently on HyperCore until rotated — monitor `extraAgents.validUntil` offchain and rotate periodically via `CoreAccount.rotateAndSync` ahead of expiry (see [CORE_ACCOUNT.md](CORE_ACCOUNT.md#42-enclave-agent-rotation--elysium-sync)).
 - `ElysiumCoreLinked.onAgentRotated` updates `currentAgent` and records each rotated agent in `knownAgents` automatically when the HyperEVM `CoreAccount` rotation sync lands.
 - In the emitting transaction, record the active agent for every place and modify intent with `_recordIntentAgent(intentId)`.
 - In `onVerdict` and `onBatchVerdict`, verify against `_activeIntentAgent(intentId)` (or `VerdictLib.recover*` + `_requireIntentAgent(intentId, signer)`). This binds each intent strictly to its emit-time agent and rejects unemitted intent IDs.

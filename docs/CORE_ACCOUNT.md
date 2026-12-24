@@ -67,7 +67,7 @@ Built from this repository at `0980338` with solc `0.8.28`, `evm_version = "canc
 |---|---|---|---|
 | **Guarded Launch** | `owner != address(0)`, `ownerActionsEnabled == true` | Full access (all CoreWriter actions, all bridging including deposit wallets, `execute*`, `updateShardParent`, `setOwnerActionsEnabled`, `rotate*`, 2-step `transferOwnership`, `renounceOwnership`) | Everything, plus immediate 1-step `transferOwnership` / `renounceOwnership` |
 | **Non-Custodial Ops** | `owner != address(0)`, `ownerActionsEnabled == false` | **Only** non-ruggable ops: agent rotation (`rotate*`, `syncRotationToElysium`), self-directed bridging (`bridgeToCore` for HYPE/USDC/direct HIP-1 only, `bridgeFromCore`, `bridgeToElysium`) — always paying retryable fees from `msg.value` and never touching Kinetiq deposit wallets — plus 2-step `transferOwnership` / `renounceOwnership`. Cannot send funds outside `{linkedElysium, address(this)}`, call CoreWriter, call `execute*`, change `parentX`, add arbitrary API wallets, or re-enable `ownerActionsEnabled`. | Everything, plus immediate 1-step `transferOwnership` / `renounceOwnership` |
-| **100% Elysium-Only** | `owner == address(0)` | Nothing — no HyperEVM EOA/Safe can call any state-changing function, including `rotate*` or bridging. | Everything (including appointing a new `owner` later via `transferOwnership`, which starts with `ownerActionsEnabled == false`). |
+| **100% Elysium-Only** | `owner == address(0)` | Nothing — no HyperEVM EOA/Safe can call any state-changing function, including `rotate*` or bridging. | Everything (including appointing a new `owner` later via `transferOwnership`, which starts with `ownerActionsEnabled == false`). **Required before `renounceOwnership()`:** ensure the linked Elysium contract exposes a path to dispatch `rotateAndSync` (and `syncRotationToElysium`) via `_sendToCoreAccount`, because HyperCore agent approvals expire and require periodic rotation (§4.2). |
 
 ### Ownership Invariants
 - **`owner() == address(0) ==> !ownerActionsEnabled`** is enforced everywhere (`initialize`, `setOwnerActionsEnabled`, `renounceOwnership`, and `linkedElysium`'s `transferOwnership(address(0))`). Renouncing ownership always clears `ownerActionsEnabled` so any later owner appointment by `linkedElysium` starts in non-custodial mode unless `linkedElysium` explicitly calls `setOwnerActionsEnabled(true)`.
@@ -110,12 +110,13 @@ Built from this repository at `0980338` with solc `0.8.28`, `evm_version = "canc
 ### 4.2 Enclave Agent Rotation & Elysium Sync
 - **Always synced:** `rotateAndSync` approves the agent and sends the sync retryable in one call; `syncRotationToElysium` only re-sends the latest approval (a failed or expired retryable). There is no approve-only entrypoint: with 3 name slots, the third unsynced rotation would replace the slot of the agent Elysium still links to, and the enclave would sign for a deregistered agent.
 - **Onchain derivation:** Uses [AgentDerivation.deriveAgent](../src/libraries/hyperevm/AgentDerivation.sol) (`~3.8k` gas single `ecrecover`) over `(parentX, parentYOdd, elysiumChainId, shard, elysiumAccount, address(this), r, model)`.
-- **Fail-fast activation check:** Reverts `CoreAccountNotActivated()` if `L1Read.coreUserExists(address(this))` is `false` (otherwise HyperCore silently drops `addApiWallet`).
+- **Fail-fast activation check:** Reverts `CoreAccountNotActivated()` if `L1Read.coreUserExists(address(this))` is `false` (otherwise HyperCore silently drops `addApiWallet`). Note: HyperCore roles are exclusive (`User | Agent | Vault | SubAccount | Missing`), so an address that was approved as another account's API wallet before activation can never become a HyperCore `User` — activate the predicted address **before** deploying (§6) and verify `userRole(address(this))` offchain if this check reverts.
+- **Agent approval expiry & mandatory periodic rotation:** HyperCore API-wallet approvals have a finite validity period (up to ~180 days from approval; remaining shelf life observed as short as ~60 days) and are silently removed on expiry (or if the account's HyperCore balance drops to zero). Expiry is invisible from Elysium and cannot be read via `L1Read` / `EL1Read`: the enclave keeps signing intents with the linked agent until HyperCore rejects every action. Monitor `extraAgents` (`validUntil`) offchain and call `rotateAndSync` on a regular schedule well ahead of expiry (e.g. every 30 days) rather than waiting for signing failures. Nothing triggers rotation automatically: in 100% Elysium-only mode (`owner == address(0)`), the linked Elysium contract **must** retain a way to dispatch `rotateAndSync` (and `syncRotationToElysium`) through `_sendToCoreAccount`.
 - **Unpredictable jump & dust check:**
   - Draws entropy from `keccak256(blockhash(block.number - 1), address(this), baseR)` with `JUMP_RANGE = 1 << 16` (`65,536`), yielding `r = baseR + jump >= 1` so `EL1Write.advanceHighestR` never collides with `0`.
   - Reverts `CandidateDusted(agent)` if `L1Read.coreUserExists(agent) == true` (an attacker dusted the drawn address into a HyperCore user, which can never become an agent); retrying in the next block draws a fresh candidate. A `uint32` overflow of `r` reverts via checked arithmetic.
 - **Shard:** `AgentDerivation.shardFor(address(this))` (`0..31`), computed on use rather than stored.
-- **Strict round-robin naming:** Cycles 3 non-empty API-wallet names (`"cw-a"`, `"cw-b"`, `"cw-c"`) via `rotationCount % 3`, replacing the oldest slot while keeping the 2 previous agents alive for in-flight fills/verdicts.
+- **Strict round-robin naming:** Cycles 3 non-empty API-wallet names (`"cw-a"`, `"cw-b"`, `"cw-c"`) via `rotationCount % 3`, replacing the oldest slot while keeping the 2 previous agents alive for in-flight fills/verdicts (provided those prior approvals have not expired or been deregistered).
 - **Approved-triple snapshot (`lastAgent`, `lastAgentEpoch`, `highestR`):**
   - `rotateAndSync` and `syncRotationToElysium` send `Inbox.unsafeCreateRetryableTicket` (no L1→L2 recipient aliasing, critical for same-address contracts) calling `elysiumAccount.onAgentRotated(lastAgentEpoch, highestR, lastAgent)`.
   - Always requires `gasLimit > 0 && maxFeePerGas > 0` (`InvalidRetryableParams`). Authorized callers (`linkedElysium` or custodial `owner`) may draw retryable fees from contract HYPE balance; non-custodial `owner` must cover fees via `msg.value` (`InsufficientHypeBalance`).
@@ -224,7 +225,12 @@ Use this path for **new** Elysium contracts (plain contracts with constructors/`
    ```
    Set `SHARD_PARENT_X` and `SHARD_PARENT_Y_ODD` for the printed shard index (`0..31`).
 
-2. **Deploy your Elysium contract at `A`** via `ElysiumAccountFactory.deployElysium(userSalt, creationCode)`:
+2. **Activate `A` on HyperCore BEFORE deploying (mandatory anti-squat step):**
+   - HyperCore gives every address one exclusive role (`User | Agent | Vault | SubAccount | Missing`), and `approveAgent` is signed by the master alone. If `A` is published on-chain while still `Missing`, an outsider can approve `A` as an API wallet of their own HyperCore account — permanently preventing `A` from becoming a HyperCore `User` (even if later funded) and making the fixed-address pair unable to rotate or trade.
+   - Before broadcasting any deployment transaction that reveals `A`, send at least the one-time activation fee (1 quote token, e.g. 1 USDC; see [Hyperliquid: activation gas fee](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/activation-gas-fee)) from an already activated HyperCore account to `A` on HyperCore, and confirm `userRole(A) == "user"` (an activated `User` can never be approved as an agent). Bridging HYPE from HyperEVM (`bridgeToCore`) is not documented to activate the sending contract's Core account, so do not rely on it.
+   - If an already-published `A` was squatted as another account's agent, do not send funds to `A` on HyperCore — pick a fresh `USER_SALT`, predict the new `A`, and activate it before deploying.
+
+3. **Deploy your Elysium contract at `A`** via `ElysiumAccountFactory.deployElysium(userSalt, creationCode)`:
    - Inside its `constructor` (or proxy `initData`), call `_initCoreLink(epoch, address(this), F)`, which verifies `ElysiumAccountFactory(F).elysiumDeployment(address(this))` and calls `EL1Write.setLink(epoch, 0, address(this))`.
    ```bash
    forge script examples/DeployCoreAccount.s.sol:DeployCoreAccount \
@@ -232,7 +238,7 @@ Use this path for **new** Elysium contracts (plain contracts with constructors/`
      --rpc-url "$ELYSIUM_RPC" --skip-simulation --broadcast
    ```
 
-3. **Deploy the companion 45-byte EIP-1167 `CoreAccount` at the exact same address `A` on HyperEVM:**
+4. **Deploy the companion 45-byte EIP-1167 `CoreAccount` at the exact same address `A` on HyperEVM:**
    - **Direct path (immediate, recommended):** call `CoreAccountFactory(F).deployCoreAccount(userSalt, cfg)` from the same `deployer` EOA:
      ```bash
      export SHARD_PARENT_X=0x...
@@ -268,7 +274,10 @@ Use this path when your Elysium contract (`ELYSIUM_ACCOUNT`) is **already deploy
    ```
    Set `SHARD_PARENT_X` and `SHARD_PARENT_Y_ODD` for the printed shard index (`0..31`).
 
-3. **Deploy the `CoreAccount` on HyperEVM** via `CoreAccountFactory(F).deployDirectForExistingElysium(elysiumAccount, userSalt, cfg)`:
+3. **Activate the predicted `CoreAccount` address on HyperCore BEFORE deploying:**
+   Send at least 1 quote token (e.g. 1 USDC) from an activated HyperCore account to the predicted `CoreAccount` address and confirm `userRole == "user"` before broadcasting Step 4, so an outsider watching `CoreAccountDeployed` cannot squat the address as an API wallet (same anti-squat rule as Path 1 Step 2).
+
+4. **Deploy the `CoreAccount` on HyperEVM** via `CoreAccountFactory(F).deployDirectForExistingElysium(elysiumAccount, userSalt, cfg)`:
    ```bash
    export SHARD_PARENT_X=0x...
    export SHARD_PARENT_Y_ODD=false
@@ -278,9 +287,9 @@ Use this path when your Elysium contract (`ELYSIUM_ACCOUNT`) is **already deploy
      --rpc-url "$HYPEREVM_RPC" --broadcast
    ```
 
-4. **Link your Elysium contract to the deployed `CoreAccount`** (`_initCoreLink(epoch, coreAccount, address(0))` — passing `address(0)` as `accountFactory` skips the `ElysiumAccountFactory` check):
+5. **Link your Elysium contract to the deployed `CoreAccount`** (`_initCoreLink(epoch, coreAccount, address(0))` — passing `address(0)` as `accountFactory` skips the `ElysiumAccountFactory` check):
    ```bash
-   export CORE_ACCOUNT=0x...   # printed in Step 3
+   export CORE_ACCOUNT=0x...   # printed in Step 4
 
    forge script examples/DeployCoreAccount.s.sol:DeployCoreAccount \
      --sig "linkExistingElysium()" \
@@ -294,9 +303,9 @@ Use this path when your Elysium contract (`ELYSIUM_ACCOUNT`) is **already deploy
 1. **Verify both sides onchain:**
    - HyperEVM: `cast code "$CORE_ACCOUNT" --rpc-url "$HYPEREVM_RPC"` returns 45 bytes (`0x363d3d373d3d3d363d73<impl>5af43d82803e903d91602b57fd5bf3`), and `CoreAccount.elysiumAccount()` equals your Elysium contract address.
    - Elysium: `EL1Write.linkOf(elysiumAccount)` returns `(epoch, 0, coreAccount)`.
-2. **Activate `CoreAccount` on HyperCore (your step):** unactivated HyperCore accounts cannot send CoreWriter actions, and new accounts owe a one-time fee of 1 quote token (e.g. 1 USDC) on the first transfer that has them as destination ([Hyperliquid: activation gas fee](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/activation-gas-fee)). Send at least that from an already activated HyperCore account to `CORE_ACCOUNT` on HyperCore. Bridging HYPE from HyperEVM (`bridgeToCore`) is not documented to activate the sending contract's Core account, so do not rely on it. `rotateAndSync` reverts `CoreAccountNotActivated()` while `L1Read.coreUserExists(coreAccount)` is false.
+2. **Confirm HyperCore activation (`userRole == "user"`):** Verify `L1Read.coreUserExists(CORE_ACCOUNT)` is `true` and `userRole(CORE_ACCOUNT)` is `"user"` (from the pre-deploy activation step above). `rotateAndSync` reverts `CoreAccountNotActivated()` while `coreUserExists` is `false`. Do not bridge HyperCore funds to `CORE_ACCOUNT` if its role is `Agent`.
 3. **Initial agent approval & sync:** Call `rotateAndSync{value: retryableFee}(maxSubmissionCost, gasLimit, maxFeePerGas)` on HyperEVM. `CoreWriter` approves agent `a1` (`"cw-a"`) on HyperCore (~350 ms), then the retryable calls `elysiumAccount.onAgentRotated(epoch, r1, a1)` on Elysium (~1–2 min), recording `a1` in `knownAgents` and advancing `EL1Write` to `(epoch, r1, coreAccount)`.
-4. **Operate & lock down:** Elysium emits `EL1Write` intents directly; `CoreAccount` handles master-only CoreWriter actions, bridging, and future rotations. When ready to lock down, call `setOwnerActionsEnabled(false)` (non-custodial ops) or `renounceOwnership()` (100% Elysium-only).
+4. **Operate, rotate periodically, and lock down:** Elysium emits `EL1Write` intents directly; `CoreAccount` handles master-only CoreWriter actions, bridging, and periodic agent rotations. **Schedule recurring `rotateAndSync` calls well ahead of HyperCore's agent approval expiry** (watch `extraAgents.validUntil` offchain; e.g. rotate every 30 days) — expired agents fail silently from Elysium's view. When ready to lock down, call `setOwnerActionsEnabled(false)` (non-custodial ops) or `renounceOwnership()` (100% Elysium-only — only after confirming your Elysium contract can dispatch `rotateAndSync` and `syncRotationToElysium` via `_sendToCoreAccount`).
 
 ---
 

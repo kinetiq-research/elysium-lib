@@ -18,7 +18,7 @@ Solidity toolkit for building smart contracts on Elysium.
 - [`EL1Read`](src/libraries/EL1Read.sol) — Typed readers, `try*` variants, and liveness guards for HyperEVM (`0x800`–`0x814`) and Elysium (`0x8EF`–`0x8FF`) precompiles ([docs](docs/PRECOMPILES.md)).
 - [`EL1Write`](src/libraries/el1write/) — Precompile lanes (`0x3333`–`0x3335`), 25 typed `EL1Actions` encoders, callback quoting, `VerdictLib` verification, and `FillStreamLib` bookkeeping ([docs](docs/EL1WRITE.md), [fill streams](docs/FILL_STREAMS.md)).
 - [`ElysiumTokenLib`](src/libraries/ElysiumTokenLib.sol) & [`CoreTokenRegistry`](src/contracts/CoreTokenRegistry.sol) — Three-layer token resolution (`HyperCore <-> HyperEVM <-> Elysium`), decimal/unit conversions, `1e8` prices, and asset-ID helpers ([docs](docs/CORE_TOKEN_REGISTRY.md)).
-- [`CoreAccount`](src/contracts/hyperevm/CoreAccount.sol) & [`ElysiumCoreLinked`](src/contracts/ElysiumCoreLinked.sol) — Same-address `CREATE3` factory pair (`ElysiumAccountFactory` / `CoreAccountFactory`), automated enclave agent rotation, and HyperEVM ↔ HyperCore bridging ([docs](docs/CORE_ACCOUNT.md)).
+- [`CoreAccount`](src/contracts/hyperevm/CoreAccount.sol) & [`ElysiumCoreLinked`](src/contracts/ElysiumCoreLinked.sol) — Same-address `CREATE3` factory pair (`ElysiumAccountFactory` / `CoreAccountFactory`), onchain enclave agent rotation, and HyperEVM ↔ HyperCore bridging ([docs](docs/CORE_ACCOUNT.md)).
 
 ## Installation
 

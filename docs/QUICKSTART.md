@@ -75,8 +75,8 @@ See [examples/QuickstartReader.sol](../examples/QuickstartReader.sol) and [docs/
 
 ## 3. Fund, Activate & Link
 
-1. **Fund & activate:** Ensure `EL1Read.coreUserExists(coreAccount) == true` on HyperCore and fund your Elysium contract with HYPE for callback escrow.
-2. **Approve agent first:** Approve the derived enclave agent for `(elysiumContract, coreAccount, highestR)` on HyperCore *before* calling `setLink` (linking first causes actions to be refused). For smart-contract HyperEVM accounts, see [docs/CORE_ACCOUNT.md](CORE_ACCOUNT.md).
+1. **Fund & activate (before deploying `CoreAccount`):** Ensure `EL1Read.coreUserExists(coreAccount) == true` on HyperCore and fund your Elysium contract with HYPE for callback escrow. For deterministic `CoreAccount` pairs, predict the `CoreAccount` address offchain and activate it on HyperCore **before** broadcasting deployment transactions so nobody can squat the address as an API wallet (see [docs/CORE_ACCOUNT.md](CORE_ACCOUNT.md#6-deploying-a-coreaccount)).
+2. **Approve agent first & rotate periodically:** Approve the derived enclave agent for `(elysiumContract, coreAccount, highestR)` on HyperCore *before* calling `setLink` (linking first causes actions to be refused). HyperCore API-wallet approvals expire (up to ~180 days; observed as short as ~60 days) and are invisible from Elysium — monitor `extraAgents.validUntil` offchain and rotate periodically via `CoreAccount.rotateAndSync` ahead of expiry. For smart-contract HyperEVM accounts, see [docs/CORE_ACCOUNT.md](CORE_ACCOUNT.md).
 3. **Link on `0x3335`:** Call `EL1Write.setLink(epoch, highestR, coreAccount)`.
 4. **Verify link & submitter:**
 
@@ -138,9 +138,9 @@ Unused reserve is tracked in `callbackRefundableOf(account)` and refunded on col
 
 In `IEL1WriteCallback` handlers ([examples/QuickstartTrader.sol](../examples/QuickstartTrader.sol), [test/helpers/FillStreamReceiver.sol](../test/helpers/FillStreamReceiver.sol)):
 
-1. **Verify against the emit-time agent (never `msg.sender`):** `VerdictLib.requireSignedBy(intentAgents[intentId], ...)` for verdicts; decode `f = VerdictLib.decodeFill(fill)` first and verify against **`intentAgents[f.placedBy]`** for fills.
+1. **Verify against the emit-time agent (never `msg.sender`):** `VerdictLib.requireSignedBy(intentAgents[intentId], ...)` for verdicts; decode `f = VerdictLib.decodeFill(fill)` first and verify against **`intentAgents[f.placedBy]`** for fills. Remember fill-report fields (`px`, `sz`, `cumSz`, `cumQuote`, `FILL_CROSSED`, `FILL_TERMINAL`) are **host-witnessed** within enclave bounds — do not pay out proceeds on fill-report totals alone; cross-check via `EL1Read` ([docs/FILL_STREAMS.md](FILL_STREAMS.md#trust-boundary-host-witnessed-fill-fields)).
 2. **Check gas before settling:** Call `VerdictLib.requireGas(VerdictLib.forwardable(REACTION_GAS, OVERHEAD))` before `FillStreamLib.notePlace` / `settle` / `applyFill`.
-3. **Reconcile before retrying on silence, `STATUS_UNKNOWN` (`6`), or `STOPPED` (`8`):** Unfamiliar nonzero statuses verify over the raw wire status and normalize to `STATUS_UNKNOWN`. Only `STATUS_NOT_SUBMITTED` (`4`) is unconditionally retry-safe; otherwise check `EL1Read.orderByCloid`, `EL1Read.openOrders`, and `EL1Read.userFillsInfo` / `userFills` first.
+3. **Reconcile before retrying on silence, `STATUS_UNKNOWN` (`6`), or `STOPPED` (`8`):** Unfamiliar nonzero statuses verify over the raw wire status and normalize to `STATUS_UNKNOWN`. Only `STATUS_NOT_SUBMITTED` (`4`) is unconditionally retry-safe; otherwise check `EL1Read.orderByCloid`, `EL1Read.openOrders`, and `EL1Read.userFillsInfo` / `userFills` first. **Status-window caveat:** `orderByCloid` retains completed orders only within `orderStatusesAnchor().windowMs` / `maxItems` (shortened by node restarts); after eviction it returns `working == false`, `state == 0` (`ORDER_STATE_UNKNOWN`), `filledSz == 0`. Never treat `state == 0` as "never placed" or "unfilled" unless `completeSinceMs <= orderPlacedAtMs`.
 
 ## 6. Reference Docs
 

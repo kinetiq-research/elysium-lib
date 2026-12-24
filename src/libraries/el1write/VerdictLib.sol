@@ -10,7 +10,10 @@ pragma solidity ^0.8.24;
  *      `"elysium-batch-verdict/v2"`, `"elysium-fill-verdict/v2"`) remain unchanged on the wire.
  *
  *      Every `require*SignedBy` binds `block.chainid` and `address(this)`, checks non-zero `agent`,
- *      enforces canonical low-S secp256k1 signatures, and validates sealed status/height/fill invariants.
+ *      and enforces canonical low-S secp256k1 signatures. Scalar verification also enforces {check}
+ *      (status/height/`filledSz` envelope rules), batch verification enforces non-zero statuses and
+ *      height on named batch statuses, and fill verification checks exact `FILL_LEN` (120 bytes) only —
+ *      fill payload fields themselves are **host-witnessed** (see {Fill} and `docs/FILL_STREAMS.md`).
  *      Unfamiliar nonzero statuses are verified by signature over the raw wire fields before callers treat
  *      them as `Unknown` (`statusOrUnknown`, `batchStatusOrUnknown`, `elementStatusOrUnknown`); zero is
  *      always rejected.
@@ -60,12 +63,17 @@ library VerdictLib {
 
     /// @notice `Fill.flags` bit masks.
     uint8 internal constant FILL_FINAL = 1; // head order fully filled (`orderCumSz == sz`)
-    uint8 internal constant FILL_CROSSED = 2; // fill took liquidity
-    uint8 internal constant FILL_TERMINAL = 4; // stream ended; no later fill reports follow for this element
+    uint8 internal constant FILL_CROSSED = 2; // fill took liquidity (host-witnessed: the host's word)
+    uint8 internal constant FILL_TERMINAL = 4; // no later report follows for this element (host-witnessed: the host's word)
 
     // --------------------------------------------------------- structs & errors
 
     /// @notice Decoded 120-byte fill report.
+    /// @dev Every field is **host-witnessed** (the executor host's word), bounded by the enclave only against the
+    ///      order chain it subscribed: price is checked on the limit side only (no floor on buys, no ceiling on
+    ///      sells), and `cumSz` is bounded by the chain's additive `cum_bound` (which widens on every linked modify
+    ///      and never shrinks). Do not pay out proceeds or release value from fill-report totals alone; cap against
+    ///      your own order sizes and cross-check with `EL1Read` (`orderByCloid` / `openOrders` / `userFills`).
     struct Fill {
         uint8 element;
         uint16 seq;

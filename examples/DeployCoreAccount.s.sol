@@ -17,14 +17,16 @@ import {CoreLinkedProtocol} from "./CoreLinkedProtocol.sol";
 ///
 ///         Path 1 — Same-address `CREATE3` deployment (`A` on Elysium == `A` on HyperEVM):
 ///           1. `predictSameAddress()`       (read-only, prints predicted `A` and its shard `0..31`)
-///           2. `deploySameAddressElysium()` (broadcast on Elysium `99801`)
-///           3. `deploySameAddressHyperEvm()`(broadcast on HyperEVM `998`, same deployer & `USER_SALT`)
+///           2. Activate `A` on HyperCore BEFORE deploying (send >= 1 USDC on HyperCore to `A` so nobody can squat `A` as an API wallet)
+///           3. `deploySameAddressElysium()` (broadcast on Elysium `99801`)
+///           4. `deploySameAddressHyperEvm()`(broadcast on HyperEVM `998`, same deployer & `USER_SALT`)
 ///
 ///         Path 2 — Separate-address deployment for an existing Elysium contract:
 ///           1. `deployExistingElysium()`    (optional: deploys a standalone `CoreLinkedProtocol` on Elysium `99801`)
 ///           2. `predictForExisting()`       (read-only, prints predicted `CoreAccount` address and shard)
-///           3. `deployForExistingHyperEvm()`(broadcast on HyperEVM `998`)
-///           4. `linkExistingElysium()`      (broadcast on Elysium `99801` to link `ELYSIUM_ACCOUNT` -> `CORE_ACCOUNT`)
+///           3. Activate the predicted `CoreAccount` address on HyperCore BEFORE deploying (anti-squat)
+///           4. `deployForExistingHyperEvm()`(broadcast on HyperEVM `998`)
+///           5. `linkExistingElysium()`      (broadcast on Elysium `99801` to link `ELYSIUM_ACCOUNT` -> `CORE_ACCOUNT`)
 ///
 ///         Required environment variables:
 ///           - `PRIVATE_KEY`           Deployer private key (uint256 hex `0x...`; must match across both chains for Path 1)

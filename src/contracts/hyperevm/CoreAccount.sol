@@ -50,10 +50,15 @@ import {L1Write} from "../../libraries/hyperevm/L1Write.sol";
  *        - Derives enclave agents on-chain via `AgentDerivation.deriveAgent` (~3.8k gas `ecrecover`).
  *        - Uses unpredictable `blockhash(block.number - 1)` jumps (`JUMP_RANGE = 1 << 16`)
  *          and always chooses `r >= 1` (`baseR + jump`) so `EL1Write.advanceHighestR` never collides with initial `0`.
- *        - Pre-checks `L1Read.coreUserExists(address(this))` (fails fast if unactivated) and reverts `CandidateDusted`
- *          if the drawn agent is already a HyperCore user (dusted); the next block draws a fresh candidate.
+ *        - Pre-checks `L1Read.coreUserExists(address(this))` (fails fast if unactivated or squatted as another
+ *          account's API wallet — activate the predicted address on HyperCore BEFORE deploying; see `docs/CORE_ACCOUNT.md` §6)
+ *          and reverts `CandidateDusted` if the drawn agent is already a HyperCore user (dusted); the next block draws a fresh candidate.
  *        - Cycles 3 non-empty names (`"cw-a"`, `"cw-b"`, `"cw-c"`) via monotonic `rotationCount % 3` (strict
  *          round-robin replacing the oldest slot, avoiding `r % 3` collisions under random jumps).
+ *        - HyperCore API-wallet approvals expire (up to ~180 days; observed remaining validity as short as ~60 days)
+ *          and are dropped if the account's HyperCore balance reaches zero. Watch `extraAgents.validUntil` offchain
+ *          and call `rotateAndSync` periodically ahead of expiry; Elysium-only contracts (`owner == address(0)`)
+ *          must retain a `_sendToCoreAccount` path to trigger `rotateAndSync` / `syncRotationToElysium`.
  *        - `rotateAndSync` / `syncRotationToElysium` send an `Inbox.unsafeCreateRetryableTicket`
  *          to `elysiumAccount.onAgentRotated(epoch, r, agent)`: the agent the latest rotation approved and the epoch
  *          it was derived under, so `CoreWriter` approval (~350 ms) lands on HyperCore before Elysium moves its link

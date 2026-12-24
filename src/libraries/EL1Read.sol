@@ -120,6 +120,8 @@ library EL1Read {
     uint8 internal constant PRICE_KIND_ORACLE = 1;
     uint8 internal constant PRICE_KIND_SPOT = 2;
 
+    /// @notice No order status known since `completeSinceMs` (NOT "never placed" or "unfilled" unless
+    ///         `completeSinceMs <= orderPlacedAtMs`).
     uint8 internal constant ORDER_STATE_UNKNOWN = 0;
     uint8 internal constant ORDER_STATE_OPEN = 1;
     uint8 internal constant ORDER_STATE_FILLED = 2;
@@ -364,6 +366,10 @@ library EL1Read {
     }
 
     /// @notice An order joined from the book and its latest status at HyperEVM integer scales.
+    /// @dev `state`: `0 = Unknown` (no status known since `completeSinceMs` — NOT "never placed" or "unfilled"),
+    ///      `1 = Open`, `2 = Filled`, `3 = Canceled`, `4 = Rejected`, `5 = Other`. `filledSz` (`origSz - sz`) is
+    ///      only populated while the order is on the book or within the bounded status history window
+    ///      (`orderStatusesAnchor().windowMs` / `maxItems`).
     struct Order {
         uint128 cloid;
         uint64 oid;
@@ -469,6 +475,10 @@ library EL1Read {
 
     /// @notice Absolute page index (`seq / 10`) for `userFills`, `userTwapSliceFills`, `userOrderStatuses`,
     ///         and `fundingHistory`.
+    /// @dev Pages are absolute and bounded by each feed's retention window (`fillsAnchor()` / `orderStatusesAnchor()` /
+    ///      `fundingAnchor()`). The oldest retained page can be partially evicted, so index item `seq` within its page
+    ///      at `seq - max(first, page * HISTORY_PAGE_SIZE)` (not `seq % 10`). When a user's entire retained history
+    ///      expires, both `first` and `next` reset to `0`.
     function historyPage(
         uint64 seq
     ) internal pure returns (uint64) {
@@ -1061,6 +1071,12 @@ library EL1Read {
         if (!ok) revert ReadFailed(ORDER_STATUSES_ANCHOR, "");
     }
 
+    /// @notice Non-reverting lookup of an order by `cloid`, joined from the book and bounded status history.
+    /// @dev Status retention is bounded by `orderStatusesAnchor().windowMs`, per-user `maxItems` (e.g. ~1 h / 1,000
+    ///      statuses), and node history (shortened by restarts/failovers). Once a completed order leaves that window,
+    ///      this returns `working == false`, `order.state == ORDER_STATE_UNKNOWN (0)`, and `order.filledSz == 0`.
+    ///      `state == 0` means "no status known since `completeSinceMs`", NOT "never placed" or "unfilled" — only treat
+    ///      absence as conclusive when `completeSinceMs` is at or before the order's placement time.
     function tryOrderByCloid(
         address user,
         uint32 asset,
@@ -1071,6 +1087,8 @@ library EL1Read {
         if (ok) (working, order, height, completeSinceMs) = abi.decode(out, (bool, Order, uint64, uint64));
     }
 
+    /// @notice Reverting lookup of an order by `cloid` (see {tryOrderByCloid} for `completeSinceMs` and bounded
+    ///         status-window semantics).
     function orderByCloid(
         address user,
         uint32 asset,
