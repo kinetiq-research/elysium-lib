@@ -27,6 +27,8 @@ function quote(uint32 perp) external view returns (uint64 px1e8) {
 }
 ```
 
+For a live testnet walkthrough of `EL1Read` in action, see [Quickstart §2 (Verify HyperCore Reads & EIP-2930 access lists)](QUICKSTART.md#2-verify-hypercore-reads-el1read), [§5.3 (onchain `markPx` read + `EL1Write` order with `cast send --access-list`)](QUICKSTART.md#53-action-2--read-live-markpx-onchain--place-a-resting-gtc-limit-order-el1read--el1write), and [§6.2 (`EL1Read.orderByCloid` verification)](QUICKSTART.md#62-verify-the-live-resting-order-on-hypercore-el1read--info-api).
+
 ## Freshness, Liveness Guards & Failure Rules
 
 ### Always check freshness at your entrypoint
