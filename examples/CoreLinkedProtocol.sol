@@ -2,6 +2,7 @@
 pragma solidity ^0.8.24;
 
 import {ElysiumCoreLinked} from "elysium-lib/contracts/ElysiumCoreLinked.sol";
+import {ICoreAccount} from "elysium-lib/interfaces/ICoreAccount.sol";
 import {IEL1Write} from "elysium-lib/interfaces/IEL1Write.sol";
 import {IEL1WriteVerdictReceiver} from "elysium-lib/interfaces/IEL1WriteCallback.sol";
 import {EL1Actions} from "elysium-lib/libraries/el1write/EL1Actions.sol";
@@ -79,6 +80,20 @@ contract CoreLinkedProtocol is ElysiumCoreLinked, IEL1WriteVerdictReceiver {
         bytes calldata callData
     ) external payable onlyOwner returns (uint256 withdrawalId) {
         return _sendToCoreAccount(callData, msg.value);
+    }
+
+    /// @notice Authorizes an enclave shard parent key migration on HyperEVM via Arbitrum Outbox.
+    /// @dev Required once `CoreAccount.ownerActionsEnabled` is `false` (or ownership is renounced), because the
+    ///      HyperEVM `owner` can no longer call `updateShardParent` directly. Follow up with `rotateAndSync`
+    ///      once the Outbox message executes on HyperEVM so HyperCore approves an agent under `newEpoch`.
+    function migrateShardParent(
+        uint32 newEpoch,
+        bytes32 newParentX,
+        bool newParentYOdd
+    ) external onlyOwner returns (uint256 withdrawalId) {
+        return _sendToCoreAccount(
+            abi.encodeCall(ICoreAccount.updateShardParent, (newEpoch, newParentX, newParentYOdd)), 0
+        );
     }
 
     /// @notice Revokes a compromised enclave agent key so its verdict/fill signatures are immediately rejected.

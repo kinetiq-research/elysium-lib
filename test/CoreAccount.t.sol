@@ -1112,12 +1112,12 @@ contract CoreAccountTest is Test {
         address elAcct = acct.elysiumAccount();
         vm.expectRevert(abi.encodeWithSelector(ICoreAccount.EpochNotMonotonic.selector, 1, 1));
         bridge.executeAsOutbox(
-            elAcct, address(acct), abi.encodeCall(CoreAccount.updateShardParent, (1, PARENT_X_2, PARENT_Y_ODD_2))
+            elAcct, address(acct), abi.encodeCall(ICoreAccount.updateShardParent, (1, PARENT_X_2, PARENT_Y_ODD_2))
         );
 
         // Valid epoch 2 migration + rotateAndSync via Outbox in ownerless mode!
         bridge.executeAsOutbox(
-            elAcct, address(acct), abi.encodeCall(CoreAccount.updateShardParent, (2, PARENT_X_2, PARENT_Y_ODD_2))
+            elAcct, address(acct), abi.encodeCall(ICoreAccount.updateShardParent, (2, PARENT_X_2, PARENT_Y_ODD_2))
         );
 
         bytes memory ret = bridge.executeAsOutbox{value: 0.02 ether}(
@@ -1128,6 +1128,39 @@ contract CoreAccountTest is Test {
         assertEq(coreWriter.lastAction(), abi.encodePacked(uint8(1), uint24(9), abi.encode(a4, string("cw-a"))));
         assertEq(inbox.lastData(), abi.encodeWithSignature("onAgentRotated(uint32,uint32,address)", uint32(2), r4, a4));
         assertEq(acct.accountState().lastAgent, a4);
+    }
+
+    function test_shardParentMigration_nonCustodialMode_viaICoreAccountOutbox() public {
+        ICoreAccount.InitConfig memory cfg = _defaultConfig();
+        cfg.ownerActionsEnabled = false;
+        CoreAccount acct = _deployDirectAccount(keccak256("non-custodial-migrate"), cfg);
+        address elAcct = acct.elysiumAccount();
+        userExists.setExists(address(acct), true);
+
+        // Non-custodial owner cannot call updateShardParent directly
+        vm.prank(owner);
+        vm.expectRevert(ICoreAccount.Unauthorized.selector);
+        ICoreAccount(address(acct)).updateShardParent(2, PARENT_X_2, PARENT_Y_ODD_2);
+
+        // Linked Elysium authorizes migration via Outbox using ICoreAccount.updateShardParent
+        bridge.executeAsOutbox(
+            elAcct, address(acct), abi.encodeCall(ICoreAccount.updateShardParent, (2, PARENT_X_2, PARENT_Y_ODD_2))
+        );
+        assertEq(acct.accountState().epoch, 2);
+        assertEq(acct.accountState().parentX, PARENT_X_2);
+        assertEq(acct.accountState().parentYOdd, PARENT_Y_ODD_2);
+
+        // Non-custodial owner can immediately rotate & sync under the migrated epoch (paying fee via msg.value)
+        vm.deal(owner, 0.05 ether);
+        vm.prank(owner);
+        (address newAgent, uint32 newR,) =
+            ICoreAccount(address(acct)).rotateAndSync{value: 0.02 ether}(0.01 ether, 100_000, 1 gwei);
+        assertEq(acct.accountState().lastAgent, newAgent);
+        assertEq(acct.accountState().lastAgentEpoch, 2);
+        assertEq(
+            inbox.lastData(),
+            abi.encodeWithSignature("onAgentRotated(uint32,uint32,address)", uint32(2), newR, newAgent)
+        );
     }
 
     // --------------------------------------------------------- 5. Max-amount sweeps via bridge*, & accountState()
