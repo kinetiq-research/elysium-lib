@@ -10,13 +10,13 @@ Contributions are welcome.
    ```sh
    git submodule update --init --recursive
    forge build
-   forge test --no-match-contract ElysiumTokenLibForkTest -vvv
+   forge test --no-match-contract ForkTest -vvv
    ```
 
    To also run the optional mainnet fork tests:
 
    ```sh
-   forge test --fork-url https://rpc.elysium.kinetiq.xyz --match-contract ElysiumTokenLibForkTest -vvv
+   forge test --fork-url https://rpc.elysium.kinetiq.xyz --match-contract ForkTest -vvv
    ```
 
 3. Keep changes focused and include Foundry tests covering new behavior or bug fixes.

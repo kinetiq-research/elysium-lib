@@ -60,10 +60,10 @@ See [Quickstart](docs/QUICKSTART.md) and [examples/](examples/) for a complete e
 ```sh
 git submodule update --init --recursive
 forge build
-forge test -vvv
+forge test --no-match-contract ForkTest -vvv
 
 # Optional mainnet fork tests
-forge test --fork-url https://rpc.elysium.kinetiq.xyz --match-contract ElysiumTokenLibForkTest -vvv
+forge test --fork-url https://rpc.elysium.kinetiq.xyz --match-contract ForkTest -vvv
 ```
 
 ## Security
