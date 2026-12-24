@@ -57,9 +57,9 @@ Typed readers (`markPx`, `l2Book`, `openOrders`, `ElysiumTokenLib.markPx1e8`, et
 - **Read-only `eth_call` vs. transactions:**
   - Near-head `eth_call` (within 4 blocks of head) needs no access list and returns **live** HyperCore answers, which can differ from the selected block's pinned snapshot (and two concurrent `eth_call`s can observe different heights).
   - Historical `eth_call` (**more than 4 blocks behind head**) reverts on `0x800`–`0x8FF` except `0x809` (`l1BlockNumber`); `0xE15` views remain readable historically.
-- **Onchain transactions reading `0x800`–`0x8FF` (except `0x809`):** Elysium uses **Pure EIP-2930 declared reads**. You can build declarations in two ways:
-  - **Offline (recommended when inputs are known before signing):** Use `@elysium/el1read-sdk` (`encodeDeclaredReads` / `withEL1ReadAccessList`) to construct the EIP-2930 access list deterministically with no RPC dependency.
-  - **RPC discovery (`eth_createAccessList`):** Call `eth_createAccessList` on the exact transaction, check for errors, and keep the returned `accessList` (including any chunked keys at `0x0000000000000000000000000000000000000E16` for calldata longer than 32 bytes) through `eth_estimateGas` and submission. Note that `eth_createAccessList` only discovers reads along the simulated execution path.
+- **Onchain transactions reading `0x800`–`0x8FF` (except `0x809`):** Elysium uses **Pure EIP-2930 declared reads**:
+  - **RPC discovery (`eth_createAccessList`):** Call `eth_createAccessList` on the exact transaction (or pass `--access-list` with Foundry `cast send`), check for errors, and keep the returned `accessList` (including any chunked keys at `0x0000000000000000000000000000000000000E16` for calldata longer than 32 bytes) through `eth_estimateGas` and submission. Note that `eth_createAccessList` only discovers reads along the simulated execution path.
+  - **Manual / offline declarations (32-byte inputs):** Target the precompile address with storage key `abi.encode(input)` (and chunked keys at `0x0000000000000000000000000000000000000E16` for other lengths).
   - Warm addresses alone do not supply data — omitting a read's declared slot keys reverts `EL1ReadUnavailable(2)` (and `eth_estimateGas` rejects undeclared calls pre-sign).
 - **Per-transaction limits:**
   - **256** total access-list slots.
@@ -72,7 +72,7 @@ Typed readers (`markPx`, `l2Book`, `openOrders`, `ElysiumTokenLib.markPx1e8`, et
 
 #### RPC without a HyperCore source
 `eth_call`, `eth_estimateGas`, and `eth_createAccessList` answer `0x800`–`0x8FF` reads only when the RPC node has a HyperCore source configured (Nitro's `--execution.sequencer.el1read.hlcore-url`). On a node without one, every such read reverts `EL1ReadUnavailable(2)` in simulation even when declared, and `eth_createAccessList` only discovers keys up to the first read that reverts. Onchain transactions still execute normally. Until the node is fixed:
-- build the access list offline (via `@elysium/el1read-sdk`, or manually: target precompile address with key `abi.encode(input)` for 32-byte inputs, and chunked keys at `0x0000000000000000000000000000000000000E16` for other lengths);
+- build the access list manually (target the precompile address with key `abi.encode(input)` for 32-byte inputs, and chunked keys at `0x0000000000000000000000000000000000000E16` for other lengths);
 - send with an explicit gas limit instead of `eth_estimateGas`, leaving headroom for `readCost` and the 63/64 guard.
 
 ## Gas Capping & Starvation Protection

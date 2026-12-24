@@ -112,7 +112,6 @@ Two rules whenever your contract reads HyperCore state inside a transaction:
        "$(cast abi-encode "f(uint32)" 3)" \
        --rpc-url "$ELYSIUM_RPC"
      ```
-   - **Offline (deterministic, no RPC round-trip):** Build the access list with `@elysium/el1read-sdk` (`encodeDeclaredReads` / `withEL1ReadAccessList`).
    - **Per-tx caps:** **256** total access-list slots, **32** distinct reads total (at most **8** heavy reads).
 
 See [examples/QuickstartReader.sol](../examples/QuickstartReader.sol) and [docs/EL1READ.md](EL1READ.md).
