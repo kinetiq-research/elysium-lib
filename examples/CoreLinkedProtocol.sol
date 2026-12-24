@@ -2,9 +2,10 @@
 pragma solidity ^0.8.24;
 
 import {ElysiumCoreLinked} from "elysium-lib/contracts/ElysiumCoreLinked.sol";
-import {ICoreAccount} from "elysium-lib/interfaces/ICoreAccount.sol";
 import {IEL1Write} from "elysium-lib/interfaces/IEL1Write.sol";
 import {IEL1WriteVerdictReceiver} from "elysium-lib/interfaces/IEL1WriteCallback.sol";
+import {EL1Read} from "elysium-lib/libraries/EL1Read.sol";
+import {ElysiumTokenLib} from "elysium-lib/libraries/ElysiumTokenLib.sol";
 import {EL1Actions} from "elysium-lib/libraries/el1write/EL1Actions.sol";
 import {EL1Write} from "elysium-lib/libraries/el1write/EL1Write.sol";
 import {FillStreamLib} from "elysium-lib/libraries/el1write/FillStreamLib.sol";
@@ -36,6 +37,7 @@ contract CoreLinkedProtocol is ElysiumCoreLinked, IEL1WriteVerdictReceiver {
     address public immutable owner;
 
     event OrderEmitted(bytes32 indexed intentId, uint128 indexed cloid, uint32 indexed perp, uint256 reserved);
+    event ActionEmitted(bytes32 indexed intentId, uint24 indexed actionId, uint256 reserved);
     event VerdictSettled(bytes32 indexed intentId, uint8 rawStatus, uint8 normalizedStatus, uint128 filledSz);
 
     error NotOwner();
@@ -82,20 +84,6 @@ contract CoreLinkedProtocol is ElysiumCoreLinked, IEL1WriteVerdictReceiver {
         return _sendToCoreAccount(callData, msg.value);
     }
 
-    /// @notice Authorizes an enclave shard parent key migration on HyperEVM via Arbitrum Outbox.
-    /// @dev Required once `CoreAccount.ownerActionsEnabled` is `false` (or ownership is renounced), because the
-    ///      HyperEVM `owner` can no longer call `updateShardParent` directly. Follow up with `rotateAndSync`
-    ///      once the Outbox message executes on HyperEVM so HyperCore approves an agent under `newEpoch`.
-    function migrateShardParent(
-        uint32 newEpoch,
-        bytes32 newParentX,
-        bool newParentYOdd
-    ) external onlyOwner returns (uint256 withdrawalId) {
-        return _sendToCoreAccount(
-            abi.encodeCall(ICoreAccount.updateShardParent, (newEpoch, newParentX, newParentYOdd)), 0
-        );
-    }
-
     /// @notice Revokes a compromised enclave agent key so its verdict/fill signatures are immediately rejected.
     function revokeAgent(
         address agent
@@ -104,6 +92,26 @@ contract CoreLinkedProtocol is ElysiumCoreLinked, IEL1WriteVerdictReceiver {
     }
 
     // --------------------------------------------------------- EL1Write emit & sealed verdict receiver
+
+    /// @notice Quotes the `1.5x`-buffered HYPE callback reserve and effective gas price for a scalar verdict callback.
+    function quoteOrderReserve(
+        uint64 callbackGasPrice
+    ) external view returns (uint256 totalReserve, uint64 effectiveGasPrice) {
+        bytes memory sample = EL1Actions.limitOrder(0, true, 1e8, 1e8, false, EL1Actions.TIF_GTC, 0);
+        IEL1Write.IntentOptions memory opts;
+        (opts, effectiveGasPrice) = _buildVerdictOpts(sample, callbackGasPrice);
+        totalReserve = opts.maxVerdictFee;
+    }
+
+    /// @notice Moves `usdc1e6` (`1e6`-scaled USDC) from HyperCore Spot to Perp margin via `usdClassTransfer` (action 7).
+    function transferSpotToPerp(
+        uint64 usdc1e6,
+        uint64 callbackGasPrice
+    ) external payable onlyOwner returns (bytes32 intentId, uint256 totalReserve) {
+        bytes memory action = EL1Actions.usdClassTransfer(usdc1e6, true);
+        (intentId, totalReserve) = _emitWithVerdict(action, callbackGasPrice);
+        emit ActionEmitted(intentId, EL1Actions.USD_CLASS_TRANSFER, totalReserve);
+    }
 
     /// @notice Emits a GTC limit order with a sealed `onVerdict` callback using the synced `CoreAccount` agent.
     function placeLimitOrder(
@@ -114,34 +122,47 @@ contract CoreLinkedProtocol is ElysiumCoreLinked, IEL1WriteVerdictReceiver {
         uint64 callbackGasPrice
     ) external payable onlyOwner returns (bytes32 intentId, uint128 cloid, uint256 totalReserve) {
         bytes memory action = EL1Actions.limitOrder(perp, isBuy, limitPx1e8, sz1e8, false, EL1Actions.TIF_GTC, 0);
-
-        uint256 recommendedGasPrice = EL1Write.REGISTRY.minCallbackGasPrice() * 2;
-        uint64 effectiveGasPrice =
-            uint256(callbackGasPrice) >= recommendedGasPrice ? callbackGasPrice : uint64(recommendedGasPrice);
-        IEL1Write.IntentOptions memory opts = IEL1Write.IntentOptions({
-            confirmations: 1,
-            callbackTo: address(this),
-            callbackGasLimit: CALLBACK_GAS_LIMIT,
-            callbackGasPrice: effectiveGasPrice,
-            callbackPriorityFee: 0,
-            maxVerdictFee: 0,
-            maxFillFee: 0,
-            blocking: false,
-            maxFills: 0,
-            fillGasLimit: 0,
-            minFillNotional: 0,
-            addFills: 0
-        });
-
-        (uint256 vCost,,) = EL1Write.quoteCallback(action, opts);
-        opts.maxVerdictFee = (vCost * FEE_HEADROOM_NUM) / FEE_HEADROOM_DEN;
-        totalReserve = opts.maxVerdictFee;
-
-        intentId = EL1Write.CANONICAL.emitIntentWithOptions{value: msg.value}(action, opts);
-        _recordIntentAgent(intentId);
+        (intentId, totalReserve) = _emitWithVerdict(action, callbackGasPrice);
         cloid = EL1Write.cloidFor(intentId);
 
         emit OrderEmitted(intentId, cloid, perp, totalReserve);
+    }
+
+    /// @notice Atomically reads live HyperCore `markPx` via `EL1Read` (`requireLive` + `ElysiumTokenLib.markPx1e8`),
+    ///         scales by `priceBps` (e.g. `9_000` = 10% below mark for a resting buy), floors to `tickPx1e8` (e.g.
+    ///         `100e8` = $100 ticks), and emits a GTC limit order with a sealed `onVerdict` callback.
+    /// @dev Reads `0x0806` (`markPx`) and `0x080A` (`perpAssetInfo`) onchain — transactions calling this function MUST
+    ///      attach a Pure EIP-2930 access list (`cast send ... --access-list` or `eth_createAccessList`).
+    function placeLimitOrderFromMark(
+        uint32 perp,
+        bool isBuy,
+        uint16 priceBps,
+        uint64 tickPx1e8,
+        uint64 sz1e8,
+        uint64 callbackGasPrice
+    ) external payable onlyOwner returns (bytes32 intentId, uint128 cloid, uint64 limitPx1e8, uint256 totalReserve) {
+        EL1Read.requireLive(2_000);
+        uint64 markPx1e8 = ElysiumTokenLib.markPx1e8(perp);
+        uint256 rawPx = (uint256(markPx1e8) * uint256(priceBps)) / 10_000;
+        limitPx1e8 = uint64(tickPx1e8 > 0 ? (rawPx / tickPx1e8) * tickPx1e8 : rawPx);
+        require(limitPx1e8 > 0, "CoreLinkedProtocol: zero limitPx");
+
+        bytes memory action = EL1Actions.limitOrder(perp, isBuy, limitPx1e8, sz1e8, false, EL1Actions.TIF_GTC, 0);
+        (intentId, totalReserve) = _emitWithVerdict(action, callbackGasPrice);
+        cloid = EL1Write.cloidFor(intentId);
+
+        emit OrderEmitted(intentId, cloid, perp, totalReserve);
+    }
+
+    /// @notice Cancels a resting limit order by `cloid` via `cancelByCloid` (action 11) with a sealed verdict callback.
+    function cancelLimitOrder(
+        uint32 perp,
+        uint128 cloid,
+        uint64 callbackGasPrice
+    ) external payable onlyOwner returns (bytes32 intentId, uint256 totalReserve) {
+        bytes memory action = EL1Actions.cancelByCloid(perp, cloid);
+        (intentId, totalReserve) = _emitWithVerdict(action, callbackGasPrice);
+        emit ActionEmitted(intentId, EL1Actions.CANCEL_BY_CLOID, totalReserve);
     }
 
     /// @inheritdoc IEL1WriteVerdictReceiver
@@ -159,7 +180,7 @@ contract CoreLinkedProtocol is ElysiumCoreLinked, IEL1WriteVerdictReceiver {
         emit VerdictSettled(intentId, status, VerdictLib.statusOrUnknown(status), filledSz);
     }
 
-    // --------------------------------------------------------- diagnostics
+    // --------------------------------------------------------- diagnostics & EL1Read verification
 
     /// @notice Returns the live `0x3335` link, synced agent, and expected aliased HyperEVM retryable sender.
     function linkStatus()
@@ -170,5 +191,58 @@ contract CoreLinkedProtocol is ElysiumCoreLinked, IEL1WriteVerdictReceiver {
         (epoch, highestR, linkedCore) = EL1Write.linkOf(address(this));
         activeAgent = currentAgent();
         aliasedCore = aliasedCoreAccount();
+    }
+
+    /// @notice Returns the settled `FillStreamLib` verdict state for `intentId`.
+    function verdictState(
+        bytes32 intentId
+    ) external view returns (FillStreamLib.IntentState memory) {
+        return FillStreamLib.defaultStore().intents[intentId];
+    }
+
+    /// @notice Reads this account's order status on HyperCore via `EL1Read.orderByCloid` (no access list needed for `eth_call`).
+    function verifyOrderOnCore(
+        uint32 perp,
+        uint128 cloid
+    ) external view returns (bool working, EL1Read.Order memory order, uint64 coreHeight, uint64 completeSinceMs) {
+        EL1Read.requireLive(5_000);
+        return EL1Read.orderByCloid(coreAccount(), perp, cloid);
+    }
+
+    // --------------------------------------------------------- internals
+
+    function _buildVerdictOpts(
+        bytes memory action,
+        uint64 callbackGasPrice
+    ) private view returns (IEL1Write.IntentOptions memory opts, uint64 effectiveGasPrice) {
+        uint256 recommendedGasPrice = EL1Write.REGISTRY.minCallbackGasPrice() * 2;
+        effectiveGasPrice =
+            uint256(callbackGasPrice) >= recommendedGasPrice ? callbackGasPrice : uint64(recommendedGasPrice);
+        opts = IEL1Write.IntentOptions({
+            confirmations: 1,
+            callbackTo: address(this),
+            callbackGasLimit: CALLBACK_GAS_LIMIT,
+            callbackGasPrice: effectiveGasPrice,
+            callbackPriorityFee: 0,
+            maxVerdictFee: 0,
+            maxFillFee: 0,
+            blocking: false,
+            maxFills: 0,
+            fillGasLimit: 0,
+            minFillNotional: 0,
+            addFills: 0
+        });
+        (uint256 vCost,,) = EL1Write.quoteCallback(action, opts);
+        opts.maxVerdictFee = (vCost * FEE_HEADROOM_NUM) / FEE_HEADROOM_DEN;
+    }
+
+    function _emitWithVerdict(
+        bytes memory action,
+        uint64 callbackGasPrice
+    ) private returns (bytes32 intentId, uint256 totalReserve) {
+        (IEL1Write.IntentOptions memory opts,) = _buildVerdictOpts(action, callbackGasPrice);
+        totalReserve = opts.maxVerdictFee;
+        intentId = EL1Write.CANONICAL.emitIntentWithOptions{value: msg.value}(action, opts);
+        _recordIntentAgent(intentId);
     }
 }

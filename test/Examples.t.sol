@@ -219,11 +219,62 @@ contract ExamplesTest is EL1ReadTestBase, EL1WriteTestBase {
         {
             vm.deal(address(0x0A11CE), 1 ether);
             vm.prank(address(0x0A11CE));
+            (uint256 quotedReserve, uint64 effectiveGasPrice) = proto.quoteOrderReserve(2 gwei);
+            assertGt(quotedReserve, 0);
+            assertEq(effectiveGasPrice, 2 gwei);
+
+            vm.prank(address(0x0A11CE));
+            (bytes32 xferId, uint256 xferReserve) = proto.transferSpotToPerp{value: quotedReserve}(15_000_000, 2 gwei);
+            assertGt(xferReserve, 0);
+            deliverVerdict(address(proto), AGENT_PK_1, xferId, VerdictLib.STATUS_ACCEPTED, 699, 0);
+            assertEq(proto.verdictState(xferId).status, VerdictLib.STATUS_ACCEPTED);
+
+            vm.prank(address(0x0A11CE));
             (bytes32 intentId, uint128 cloid, uint256 reserve) =
                 proto.placeLimitOrder{value: 0.1 ether}(0, true, 95_000e8, 1e8, 2 gwei);
             assertEq(cloid, EL1Write.cloidFor(intentId));
-            assertGt(reserve, 0);
+            assertEq(reserve, quotedReserve);
             deliverVerdict(address(proto), AGENT_PK_1, intentId, VerdictLib.STATUS_ACCEPTED, 700, 0);
+            assertEq(proto.verdictState(intentId).status, VerdictLib.STATUS_ACCEPTED);
+
+            EL1Read.Order memory openOrd = EL1Read.Order({
+                cloid: cloid,
+                oid: 77,
+                isBuy: true,
+                sz: 100_000,
+                limitPx: 95_000_000,
+                state: EL1Read.ORDER_STATE_OPEN,
+                status: EL1Read.STATUS_OPEN,
+                origSz: 100_000,
+                filledSz: 0,
+                statusHeight: 700
+            });
+            pinLive(700);
+            mockOrderByCloid(predictedA, 0, cloid, true, openOrd, 700, 1_699_996_400_000);
+            (bool working, EL1Read.Order memory gotOrd, uint64 oh,) = proto.verifyOrderOnCore(0, cloid);
+            assertTrue(working);
+            assertEq(gotOrd.oid, 77);
+            assertEq(oh, 700);
+
+            vm.prank(address(0x0A11CE));
+            (bytes32 cancelId,) = proto.cancelLimitOrder{value: quotedReserve}(0, cloid, 2 gwei);
+            deliverVerdict(address(proto), AGENT_PK_1, cancelId, VerdictLib.STATUS_ACCEPTED, 701, 0);
+            assertEq(proto.verdictState(cancelId).status, VerdictLib.STATUS_ACCEPTED);
+        }
+
+        {
+            // Atomic EL1Read (markPx1e8) + EL1Write (limitOrder) helper:
+            mockPerpAssetInfo(0, EL1Read.PerpAssetInfo("BTC", 1, 5, 50, false));
+            mockMarkPx(0, 500_000); // $50,000.0 (10^(6 - 5) = 10^1)
+            (uint256 quotedReserve,) = proto.quoteOrderReserve(2 gwei);
+            vm.prank(address(0x0A11CE));
+            (bytes32 markIntentId, uint128 markCloid, uint64 computedLimitPx, uint256 markReserve) =
+                proto.placeLimitOrderFromMark{value: quotedReserve}(0, true, 9_000, 100e8, 50_000, 2 gwei);
+            assertEq(markCloid, EL1Write.cloidFor(markIntentId));
+            assertEq(computedLimitPx, 45_000e8); // 90% of $50,000 rounded to $100 ticks
+            assertEq(markReserve, quotedReserve);
+            deliverVerdict(address(proto), AGENT_PK_1, markIntentId, VerdictLib.STATUS_ACCEPTED, 702, 0);
+            assertEq(proto.verdictState(markIntentId).status, VerdictLib.STATUS_ACCEPTED);
         }
 
         // 2. HyperEVM side: deploy 45-byte EIP-1167 CoreAccount at exact same address A
