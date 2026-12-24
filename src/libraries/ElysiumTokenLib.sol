@@ -52,7 +52,8 @@ library ElysiumTokenLib {
     /// @notice Spot USDC uses 8 `wei` decimals while Perp USD (`usdClassTransfer`, `updateIsolatedMargin`, etc.) uses 6.
     uint64 internal constant USDC_SPOT_TO_PERP_FACTOR = 100;
 
-    /// @notice Deterministic CREATE2 address of `CoreTokenRegistry` (identical on Elysium mainnet & testnet).
+    /// @notice Deterministic CREATE2 address of `CoreTokenRegistry`, deployed on Elysium testnet.
+    /// @dev Not yet deployed on Elysium mainnet: registry-backed lookups revert there until it is.
     address internal constant CORE_TOKEN_REGISTRY = 0x1EB4ed82F4997D4f181e9706aeA925AeCbA62B4A;
 
     /// @notice HyperCore integer scales matching `hlcore` (`scales.rs`).

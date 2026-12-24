@@ -20,7 +20,9 @@
 | HyperCore API | `https://api.hyperliquid.xyz/info` | `https://api.hyperliquid-testnet.xyz/info` |
 | `HyperCoreDepositFactory` (HyperEVM) | `0x9aD2639eB48FD7dd0f6F310F04aF5A9f7937cf6c` | `0x3eE2213b911014BF4A38d469205A1D9ea6B4a0f6` |
 | `HyperCoreDepositWallet` Beacon (HyperEVM) | `0x14C57681F6454FB8BfC736D39c649C4d9FefE672` | `0x50F1d3B48c34ef36430f60dD432c4E2bF31ff0E1` |
-| `CoreTokenRegistry` (Elysium, deterministic CREATE2) | `0x1EB4ed82F4997D4f181e9706aeA925AeCbA62B4A` | `0x1EB4ed82F4997D4f181e9706aeA925AeCbA62B4A` |
+| `CoreTokenRegistry` (Elysium, deterministic CREATE2) | Not yet deployed | `0x1EB4ed82F4997D4f181e9706aeA925AeCbA62B4A` |
+
+> **Mainnet:** `CoreTokenRegistry` is not deployed on Elysium mainnet yet, so every `ElysiumTokenLib` function that reads the registry (`coreToHyperEvm`, `coreToElysium`, `hyperEvmToCore`, `elysiumToCore`, `evmContractToCore`) reverts there until it is.
 
 ---
 
