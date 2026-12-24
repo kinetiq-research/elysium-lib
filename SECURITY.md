@@ -27,6 +27,6 @@ We will acknowledge reports promptly and coordinate disclosure once a fix is ver
 
 ## Audits & Disclaimer
 
-Published Kinetiq protocol audits are listed at [kinetiq.xyz/docs/audits](https://kinetiq.xyz/docs/audits).
+`elysium-lib` is experimental software and has not been formally audited as a standalone library. Published Kinetiq protocol audits listed at [kinetiq.xyz/docs/audits](https://kinetiq.xyz/docs/audits) apply only to the specific commits and deployments scoped in each report and do not imply that `elysium-lib` or third-party integrations built with it are audited.
 
-Unless explicitly noted otherwise for a specific release, contracts and libraries in this repository are provided on an "as is" basis under the [MIT License](LICENSE) without warranty of any kind. Integrators are responsible for reviewing and auditing their own contracts and integration invariants before deploying to mainnet.
+Contracts, libraries, and examples in this repository are provided strictly on an **"AS IS"** basis under the [MIT License](LICENSE) without warranty or liability of any kind. Integrators are solely responsible for independently reviewing, testing, and auditing their own contracts and integration invariants before deploying to mainnet.

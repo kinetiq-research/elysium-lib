@@ -1,5 +1,8 @@
 # Elysium Developer Quickstart
 
+> [!WARNING]
+> **Experimental software — use at your own risk.** `elysium-lib` is under active development and has not been formally audited as a standalone library. Provided **"AS IS"** without warranty or liability of any kind; see [README](../README.md#disclaimer) and [LICENSE](../LICENSE).
+
 End-to-end path from a fresh Foundry project to `EL1Read` queries, account linking, `EL1Write` orders with sealed callbacks, and failure reconciliation.
 
 ## 0. Network Reference
