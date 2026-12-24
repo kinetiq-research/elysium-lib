@@ -274,22 +274,34 @@ cast call 0x0000000000000000000000000000000000003333 \
 - Calls `EL1Write.quoteCallback(action, opts)` and applies **`1.5x` fee-cap headroom** (`(vCost * 3) / 2`) so the offchain deliverer's `9/8` data-fee margin is always cleared (unused escrow is refunded).
 - Calls `EL1Write.CANONICAL.emitIntentWithOptions{value: msg.value}(action, opts)` and records `_recordIntentAgent(intentId)` so `onVerdict` verifies the emit-time agent signature.
 
-### 5.1 Quote callback escrow reserve
+### 5.1 Quote or pre-fund callback escrow
+
+`quoteOrderReserve(0)` returns the contract's required reserve (which already incorporates `CoreLinkedProtocol`'s `1.5x` headroom over bare `quoteCallback`). Because the underlying L1 data-fee estimate can drift slightly between blocks, **re-quote right before each action with a small funding buffer (e.g., `+10%`)** — or **pre-fund callback escrow once** on `0x3333` — so a slight fee uptick never reverts with `CallbackEscrowInsufficient`. Any unreserved excess remains credited to `callbackBalanceOf(ACCOUNT)`.
 
 ```bash
-# Returns (totalReserveWei, effectiveGasPriceWei) with 1.5x headroom:
-RESERVE=$(cast call "$ACCOUNT" "quoteOrderReserve(uint64)(uint256,uint64)" 0 \
-  --rpc-url "$ELYSIUM_RPC" | head -n 1 | awk '{print $1}')
-echo "Per-action callback reserve (wei): $RESERVE"
+# Helper: re-quote fresh with a +10% funding buffer before each emit
+quote_reserve() {
+  local raw
+  raw=$(cast call "$ACCOUNT" "quoteOrderReserve(uint64)(uint256,uint64)" 0 \
+    --rpc-url "$ELYSIUM_RPC" | head -n 1 | awk '{print $1}')
+  echo $(( raw * 11 / 10 ))
+}
+
+echo "Current buffered reserve (wei): $(quote_reserve)"
+
+# Optional alternative: pre-fund 0.001 HYPE once on 0x3333 (then you can pass --value 0 on each emit):
+# cast send 0x0000000000000000000000000000000000003333 "fundCallbacks(address)" "$ACCOUNT" \
+#   --value 0.001ether --rpc-url "$ELYSIUM_RPC" --private-key "$PRIVATE_KEY"
 ```
 
 > **Nitro gas estimation note:** Never hardcode small fixed gas limits (like `21000` or `100000`) on Elysium — Arbitrum Nitro includes `gasUsedForL1` in intrinsic gas. Let `cast send` / `eth_estimateGas` size the gas limit automatically.
 
 ### 5.2 Action 1 — Move USDC from Spot → Perp (`usdClassTransfer`, action `7`)
 
-Freshly activated HyperCore accounts hold their USDC in **Spot**. Move `15 USDC` (`15_000_000` in `1e6` scale) into Perp margin so perp orders are accepted:
+Freshly activated HyperCore accounts hold their USDC in **Spot**. Move `15 USDC` (`15_000_000` in `1e6` scale) into Perp margin:
 
 ```bash
+RESERVE=$(quote_reserve)
 XFER_TX=$(cast send "$ACCOUNT" "transferSpotToPerp(uint64,uint64)" 15000000 0 \
   --value "$RESERVE" \
   --rpc-url "$ELYSIUM_RPC" --private-key "$PRIVATE_KEY" --json | jq -r '.transactionHash')
@@ -300,6 +312,19 @@ ACTION_TOPIC=$(cast keccak "ActionEmitted(bytes32,uint24,uint256)")
 XFER_INTENT_ID=$(cast receipt "$XFER_TX" --rpc-url "$ELYSIUM_RPC" --json \
   | jq -r ".logs[] | select(.topics[0] == \"$ACTION_TOPIC\") | .topics[1]")
 echo "XFER_INTENT_ID: $XFER_INTENT_ID"
+```
+
+**Wait ~5–10 seconds and confirm the margin transfer settled before placing an order** (submitting §5.3 before the transfer lands on HyperCore will reject for insufficient margin):
+
+```bash
+# Returns (settlement, status, neverRested, settledAt) — expect settlement == 2 (Final), status == 1 (ACCEPTED):
+cast call "$ACCOUNT" "verdictState(bytes32)((uint8,uint8,uint64,uint40))" \
+  "$XFER_INTENT_ID" --rpc-url "$ELYSIUM_RPC"
+
+# Confirm 15.0 USDC is now available in HyperCore Perp margin:
+curl -s -X POST "$HYPERCORE_API" -H "Content-Type: application/json" \
+  -d "{\"type\":\"clearinghouseState\",\"user\":\"$ACCOUNT\"}" \
+  | jq '{accountValue: .marginSummary.accountValue, withdrawable}'
 ```
 
 ### 5.3 Action 2 — Read live `markPx` onchain & place a resting GTC Limit Order (`EL1Read` + `EL1Write`)
@@ -316,6 +341,7 @@ Because this transaction reads `0x0806` (`markPx`) and `0x080A` (`perpAssetInfo`
 
 ```bash
 OWNER=$(cast wallet address --private-key "$PRIVATE_KEY")
+RESERVE=$(quote_reserve)
 
 # 1. Preview the EIP-2930 access list discovered by eth_createAccessList
 #    (should include 0x...0806 key 3 and 0x...080A key 3):
@@ -346,19 +372,17 @@ echo "CLOID (uint128): $CLOID"
 
 ## 6. Verify Results Onchain & Offchain (and Clean Up)
 
-Wait ~5–10 seconds for the enclave to execute on HyperCore and `VerdictDispatcher` to deliver `onVerdict` back to your contract.
+Wait ~5–10 seconds for the enclave to execute the limit order on HyperCore and `VerdictDispatcher` to deliver `onVerdict` back to your contract.
 
-### 6.1 Verify sealed verdicts & escrow on Elysium
+### 6.1 Verify sealed order verdict & escrow on Elysium
 
 ```bash
 # Returns (settlement, status, neverRested, settledAt):
 # settlement == 2 means Final; status == 1 means STATUS_ACCEPTED
 cast call "$ACCOUNT" "verdictState(bytes32)((uint8,uint8,uint64,uint40))" \
-  "$XFER_INTENT_ID" --rpc-url "$ELYSIUM_RPC"
-cast call "$ACCOUNT" "verdictState(bytes32)((uint8,uint8,uint64,uint40))" \
   "$ORDER_INTENT_ID" --rpc-url "$ELYSIUM_RPC"
 
-# Inspect callback escrow & pending refund balance on 0x3333:
+# Inspect available callback escrow & pending refund balance on 0x3333:
 cast call 0x0000000000000000000000000000000000003333 \
   "callbackBalanceOf(address)(uint256)" "$ACCOUNT" --rpc-url "$ELYSIUM_RPC"
 cast call 0x0000000000000000000000000000000000003333 \
@@ -384,6 +408,7 @@ curl -s -X POST "$HYPERCORE_API" -H "Content-Type: application/json" \
 ### 6.3 Action 3 — Cancel the test order (`cancelByCloid`, action `11`) & confirm cleanup
 
 ```bash
+RESERVE=$(quote_reserve)
 CANCEL_TX=$(cast send "$ACCOUNT" "cancelLimitOrder(uint32,uint128,uint64)" \
   3 "$CLOID" 0 \
   --value "$RESERVE" \
