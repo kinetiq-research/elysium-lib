@@ -10,8 +10,8 @@
 
 ---
 
-> [!CAUTION]
-> **Experimental software — use at your own risk.** `elysium-lib` is experimental, under active development, and has not been formally audited as a standalone library. Interfaces, storage layouts, precompile behavior, and testnet deployments may change without notice. Smart contracts and cross-chain trading integrations carry significant risk, including irreversible loss of funds. This repository is provided **"AS IS"** without warranty of any kind, and neither Kinetiq Research nor any contributors assume any liability for its use. See [Disclaimer](#disclaimer) and [LICENSE](LICENSE).
+> [!WARNING]
+> **Experimental software — use at your own risk.** `elysium-lib` is experimental and under active development. Interfaces, storage layouts, precompile behavior, and testnet deployments may change without notice.
 
 Solidity toolkit for building smart contracts on Elysium.
 
