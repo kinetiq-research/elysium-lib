@@ -69,14 +69,14 @@ cast call 0x0000000000000000000000000000000000000806 \
   --rpc-url "$ELYSIUM_RPC"
 ```
 
-If `0x806` reverts `EL1ReadUnavailable(2)` while `status()` succeeds, the RPC node has no HyperCore source configured — see [RPC without a HyperCore source](PRECOMPILES.md#rpc-without-a-hypercore-source).
+If `0x806` reverts `EL1ReadUnavailable(2)` while `status()` succeeds, the RPC node has no HyperCore source configured — see [RPC without a HyperCore source](EL1READ.md#rpc-without-a-hypercore-source).
 
 Two rules to follow whenever your contract reads HyperCore state:
 
 1. **Check freshness at your entrypoint:** Typed `EL1Read` readers do not check oracle liveness internally. Call `EL1Read.requireLive(maxCoreAgeMs)` (trading/quoting) or `EL1Read.requireLiveWithGrace(maxCoreAgeMs, gracePeriodSeconds)` (liquidations/borrowing) before reading.
-2. **Attach a Pure EIP-2930 access list on transactions:** For any transaction that reads `0x0800`–`0x08FF` (except `0x0809`), call `eth_createAccessList`, check for errors, and pass the returned access list (including its `0x0000000000000000000000000000000000000E16` keys) through `eth_estimateGas` and transaction submission. Per-tx caps: **256 slots, 32 fast reads, 8 heavy reads**. (See [RPC without a HyperCore source](PRECOMPILES.md#rpc-without-a-hypercore-source) if `eth_createAccessList` reverts `EL1ReadUnavailable(2)`.)
+2. **Attach a Pure EIP-2930 access list on transactions:** For any transaction that reads `0x0800`–`0x08FF` (except `0x0809`), call `eth_createAccessList`, check for errors, and pass the returned access list (including its `0x0000000000000000000000000000000000000E16` keys) through `eth_estimateGas` and transaction submission. Per-tx caps: **256 slots, 32 fast reads, 8 heavy reads**. (See [RPC without a HyperCore source](EL1READ.md#rpc-without-a-hypercore-source) if `eth_createAccessList` reverts `EL1ReadUnavailable(2)`.)
 
-See [examples/QuickstartReader.sol](../examples/QuickstartReader.sol) and [docs/PRECOMPILES.md](PRECOMPILES.md).
+See [examples/QuickstartReader.sol](../examples/QuickstartReader.sol) and [docs/EL1READ.md](EL1READ.md).
 
 ## 3. Fund, Activate & Link
 
@@ -151,7 +151,7 @@ In your `IEL1WriteCallback` handlers ([examples/QuickstartTrader.sol](../example
 
 | Topic | Guide |
 |---|---|
-| Reading HyperCore (`EL1Read`), gas capping, Pure EIP-2930 access lists | [docs/PRECOMPILES.md](PRECOMPILES.md) |
+| Reading HyperCore (`EL1Read`), gas capping, Pure EIP-2930 access lists | [docs/EL1READ.md](EL1READ.md) |
 | Writing to HyperCore (`EL1Write`), 25 `EL1Actions`, callback escrow, rate limits | [docs/EL1WRITE.md](EL1WRITE.md) |
 | Tracking verdicts & resting-order fills (`FillStreamLib`) | [docs/FILL_STREAMS.md](FILL_STREAMS.md) |
 | HyperEVM companion contract (`CoreAccount`), deployment & bridging | [docs/CORE_ACCOUNT.md](CORE_ACCOUNT.md) |
