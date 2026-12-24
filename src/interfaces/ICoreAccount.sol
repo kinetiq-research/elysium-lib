@@ -69,6 +69,9 @@ interface ICoreAccount {
     error EpochNotMonotonic(uint32 proposed, uint32 current);
     error NoAgentApproved();
     error InvalidRetryableParams();
+    /// @notice Reverts when `L1Read.coreUserExists(address(this))` is false. Activate the predicted address on
+    ///         HyperCore BEFORE deploying; an address already approved as another account's API wallet (`userRole ==
+    ///         Agent`) can never become a HyperCore `User` (check `userRole(address(this))` offchain before funding).
     error CoreAccountNotActivated();
     error NoEntropy();
     error CandidateDusted(address agent);

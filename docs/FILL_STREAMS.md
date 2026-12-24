@@ -1,75 +1,80 @@
-# Fill Streams (`FillStreamLib`)
+# Tracking Verdicts & Fill Streams (`FillStreamLib`)
 
-`src/libraries/el1write/FillStreamLib.sol` is the receiver-side bookkeeping for `EL1Write` callbacks: it settles each verdict once, applies each fill report once, and maintains a cumulative filled size per order across modifications. This document covers integration patterns, delivery invariants (R1–R4), receiver wiring, and fill-report configuration.
+`FillStreamLib` ([src/libraries/el1write/FillStreamLib.sol](../src/libraries/el1write/FillStreamLib.sol)) is the onchain bookkeeping layer for [`EL1Write`](EL1WRITE.md) callbacks. It prevents verdict and fill replays, handles out-of-order deliveries, and tracks cumulative filled size across order modifications (invariants R1–R4).
 
-## Callback Types
+## Do You Need `FillStreamLib`?
 
-When a contract emits an order through `EL1Write` with a callback, the enclave delivers up to two callback types:
+Pick the lightest pattern that fits your protocol:
 
-| Callback | When | Payload |
-|---|---|---|
-| **Verdict** (`onVerdict`, `onBatchVerdict`) | Once per intent, shortly after HyperCore processes it | Execution outcome (`Accepted`, `Rejected`, `Unknown`, …) and initial filled size (`filledSz`). A batch verdict adds one status per element (`EL_RESTING`, `EL_FILLED`, `EL_ERROR`, …). |
-| **Fill report** (`onFillVerdict`) | Later, each time a **resting** order fills, until it stops resting | A 120-byte report (`VerdictLib.Fill`): the element, a sequence number `seq`, running totals `cumSz` and `cumQuote`, flags (`FINAL`: the current order filled fully; `TERMINAL`: nothing of this element rests any more), and `placedBy`, the intent that placed the order now resting. |
-
-Fill reports are **opt-in and prepaid**: a place sets `IntentOptions.maxFills` and `fillGasLimit`, and every report slot is reserved from callback escrow at emit (see [Configuring Fill Reports](#configuring-fill-reports)). An IOC order never rests and never receives fill reports.
-
-**One stream per element of a place.** Each element (rung) of a place intent has one stream, identified by the place's `intentId` and the element index. When that order is modified, HyperCore replaces it with a new order and the stream follows: subsequent reports retain the place's `intentId`, continue incrementing `seq`, keep `cumSz` / `cumQuote` cumulative across the entire modification chain, and identify the modifying intent in `placedBy`.
-
-## Integration Patterns
-
-| Contract behavior | Recommended pattern |
+| What your contract does | Recommended pattern |
 |---|---|
-| Emits actions and acts on the **verdict only** (IOC/market orders, transfers, cancels, …) | Use `FillStreamLib.settle` (or `notePlace` / `notePlaceBatch` for orders) as a replay guard; omit fill reports (`maxFills = 0`). |
-| Places **resting** orders and only requires the filled size **on subsequent calls** | Omit fill reports and query `EL1Read.orderByCloid(coreAccount, asset, cloid)` on demand (`filledSz` and `state`; orders emitted with `cloid == 0` use `EL1Write.cloidFor(intentId)` or `EL1Write.batchCloid(intentId, i)`). Avoids stream state, replay bookkeeping, and per-fill escrow fees. |
-| Must **react on-chain to each fill** of a resting order without off-chain polling | Integrate the full library (`note*` verdict handlers plus `applyFill`). |
-| Also **modifies** those resting orders (e.g., requoting a ladder) | Integrate the full library **plus** `expectModify` at every modify emit, and track the target `(placeId, element)` rungs per modify intent. |
+| **Verdict only** (IOC/market orders, cancels, transfers, margin ops) | Use `FillStreamLib.settle` (or `notePlace` / `notePlaceBatch` for orders) as a replay guard; leave `maxFills = 0`. |
+| **Resting orders, checked later on demand** | Leave `maxFills = 0` and query `EL1Read.orderByCloid(coreAccount, asset, cloid)` when needed (zero-cloid emits use `EL1Write.cloidFor(intentId)` or `EL1Write.batchCloid(intentId, i)`). **Retention-window caveat:** completed orders are kept only within `orderStatusesAnchor().windowMs` and per-user `maxItems` (e.g. ~1 h / 1,000 statuses, shortened by node restarts). After eviction, a filled order returns `working == false`, `state == 0` (`ORDER_STATE_UNKNOWN`), `filledSz == 0`. Treat `state == 0` as **unknown** (never "unfilled" or "never placed") unless `completeSinceMs <= orderPlacedAtMs`; if settlement can be delayed past the window, use fill reports instead. |
+| **React onchain to each fill** of a resting order | Integrate `note*` verdict handlers plus `applyFill`, respecting the [host-witness trust boundary](#trust-boundary-host-witnessed-fill-fields) below. |
+| **Requote resting orders** (e.g. onchain market-making ladders via `batchModify`) | Integrate the full library **plus** `expectModify` at every modify emit, and track which `(placeId, element)` rungs each modify targets. |
 
-Full stream integration targets on-chain market makers that quote resting ladders, requote via `batchModify`, and rebalance or hedge as fills arrive.
+## How Verdicts & Fill Streams Work
+
+When your contract emits an order with callbacks, the enclave delivers up to two kinds of callbacks:
+
+| Callback | When It Fires | What It Carries |
+|---|---|---|
+| **Verdict** (`onVerdict`, `onBatchVerdict`) | Once per intent, shortly after HyperCore processes it | Execution outcome (`Accepted`, `Rejected`, `Unknown`, …) and initial `filledSz`. Batch verdicts add per-element statuses (`EL_RESTING`, `EL_FILLED`, `EL_ERROR`, …). |
+| **Fill report** (`onFillVerdict`) | Opt-in & prepaid (`maxFills > 0`); fires as a **resting** order fills until it stops resting | A 120-byte **host-witnessed** report (`VerdictLib.Fill`): element index, `seq`, cumulative `cumSz` and `cumQuote`, flags (`FINAL`: current order filled fully; `TERMINAL`: host reports nothing rests on this element anymore), and `placedBy` (the intent that placed the currently resting order). |
+
+**One stream per order rung:** Each element of a place intent gets one stream keyed by `(placeIntentId, element)`. When you modify that resting order, the stream follows the replacement — keeping the original `placeIntentId`, continuing `seq`, accumulating `cumSz` / `cumQuote` across the entire modify chain, and identifying the modifying intent in `placedBy`. An IOC order never rests and never produces fill reports.
+
+## Trust Boundary: Host-Witnessed Fill Fields
+
+Every field inside a 120-byte fill report (`VerdictLib.Fill`) — including `px`, `sz`, `orderCumSz`, `cumSz`, `cumQuote`, `FILL_CROSSED`, and `FILL_TERMINAL` — is **host-witnessed** (the executor host's word), **not** directly attested HyperCore state. The enclave signs a report only after checking it against the order chain it subscribed, with specific bounds:
+
+- **Price is checked on the limit side only:** a buy has no floor and a sell has no ceiling, so prices better than the limit (and a sell's quote proceeds) are the host's word.
+- **Size is bounded by the chain's additive `cum_bound`, not one order's `sz`:** each linked modify adds its `sz` to `cum_bound` and the bound never shrinks (even if a modify never landed on HyperCore). `FillStreamLib.applyFill` records `max(v.cumSz)` and `max(v.cumQuote)` without capping them.
+- **`FILL_CROSSED` and `FILL_TERMINAL` are the host's word:** a dishonest host can emit `TERMINAL` early while an order still rests on HyperCore.
+
+**Required integrator rules:**
+1. **Never pay out funds or release user value from fill-report `cumQuote` / `position` totals alone.** Cross-check settled proceeds and balances against `EL1Read` (`orderByCloid`, `userFills`, `spotBalance` / `position2`) before releasing value.
+2. **Cap `Rung.position` yourself** against the order sizes you actually emitted (especially on modified ladders).
+3. **Cross-check before re-placing on `TERMINAL`:** confirm via `EL1Read.orderByCloid` / `openOrders` (or a confirmed cancel) that the resting order is actually gone so a premature `TERMINAL` cannot double-expose a rung.
 
 ## Delivery Invariants (R1–R4)
 
-Each rule prevents misaccounting or duplicate execution under arbitrary callback delivery ordering.
+Callbacks can be replayed by anyone and can arrive in any order (a fill report can even land before its place verdict). `FillStreamLib` enforces five guarantees:
 
-| Failure mode | Rule | Library guarantee |
+| Failure Mode | Rule | What `FillStreamLib` Enforces |
 |---|---|---|
-| A signed verdict is public calldata and can be replayed by any relayer. | Settle once | `settle` and `note*` revert `AlreadySettled` on a second verdict. Exception: a scalar `Unknown` (including a verified unfamiliar nonzero scalar status) may be replaced once by `Accepted` or `Rejected`. |
-| A fill report can also be replayed. | **R1** | One bit per `(intentId, seq)`; duplicates revert `FillAlreadySeen`. |
-| Fill reports, place verdicts, and modify verdicts arrive in **arbitrary order**; a fill report can arrive before its place verdict. | **R2** | A rung's filled size (`Rung.position`) is a running **max** of the place verdict's `filledSz` and every `cumSz`, never a sum. Out-of-order or late reports cannot reduce or double-count fills. `cumQuote / position` gives the average fill price across the chain. A modify verdict's `filledSz` is never added because `cumSz` already includes it. |
-| An order that never rested (rejected, refused, not submitted, shed) must not be credited. | **R3** | Tracks non-resting elements per place and per modify, ignoring reports for them (`FillIgnored` with a reason code). |
-| After a modify, a `TERMINAL` referencing an **older** order indicates the modify did not link; an untracked cloid may still rest or have closed. | **R4** | `expectModify` records the latest modify per rung at emit. A `TERMINAL` from any other `placedBy` sets `Rung.needsReconcile` and emits `StreamUnlinkedOnTerminal`. `FINAL` sets `Rung.headFilled` only when `placedBy` matches the latest modify. |
+| Signed verdict replayed by a relayer | **Settle once** | `settle` and `note*` revert `AlreadySettled` on a second verdict. Only exception: a scalar `Unknown` (or verified unfamiliar nonzero status) may be replaced once by `Accepted` or `Rejected`. |
+| Fill report replayed by a relayer | **R1** | One bit per `(intentId, seq)`; duplicate `seq` reverts `FillAlreadySeen`. |
+| Fill reports and verdicts arrive out of order | **R2** | `Rung.position` is a running **max** of the place verdict's `filledSz` and every applied `cumSz` (never a sum), so late/out-of-order reports never double-count or shrink position. `cumQuote / position` gives the host-witnessed average fill price once fill reports arrive (a place verdict's `filledSz` raises `position` without updating `cumQuote`). Modify verdicts' `filledSz` are ignored because `cumSz` already includes them. |
+| Reports arrive for an order that never rested | **R3** | Tracks non-resting elements per place and per modify; reports on them are ignored (`FillIgnored` with reason code). |
+| A modify fails to link and an older order closes | **R4** | `expectModify` records the latest modify per rung at emit. A `TERMINAL` whose `placedBy` isn't that head sets `Rung.needsReconcile` and emits `StreamUnlinkedOnTerminal`. `FINAL` sets `Rung.headFilled` only when `placedBy` matches the head. |
 
-Three operational properties follow from these rules:
+Three properties follow from these rules:
+- **Reports apply immediately**, even before a place verdict arrives (buffering risks permanent loss if the verdict never lands or reverts).
+- **Credited fills are never revoked:** `Unknown` followed by `Rejected` stops future reports while preserving already-recorded position.
+- **Streams can end silently:** keep a per-rung timeout against `lastActivity(placeId, element)` (the later of its last fill report and its place verdict) and reconcile by cloid via `EL1Read` once expired.
 
-- **Reports are applied on arrival**, even before or without a place verdict. Buffering reports risks permanent loss if the verdict never lands or `onVerdict` reverts.
-- **A verdict never revokes credited fills.** `Unknown` followed by `Rejected` halts further reports while preserving already-recorded position.
-- **Streams can terminate without a final report.** Maintain a per-rung timeout against `lastActivity(placeId, element)` (the later of its last fill report and its place verdict); past the timeout, reconcile by cloid via `EL1Read`.
+## Wiring Your Receiver
 
-## Integration & Storage Layout
+`FillStreamLib` stores all state in a single ERC-7201 namespace (`elysium.storage.FillStream`, slot `0x84952b7b308d29e3564263e8ed6ecbfebd807f7ebcc772128bd53c0f05d7e900`) accessed via `FillStreamLib.defaultStore()`, so your contract's own storage layout stays clean.
 
-The library stores all state in a single ERC-7201 namespace (`elysium.storage.FillStream`, slot `0x84952b7b308d29e3564263e8ed6ecbfebd807f7ebcc772128bd53c0f05d7e900`), preventing storage collisions. Access it via `FillStreamLib.defaultStore()` and make one call per delivery:
+> **Upgrading from legacy `FillStreamV2`:** Contracts previously deployed under `elysium.storage.FillStreamV2` (`0x8dcd468d1ceb51a94ca2c38d8a02ac48e91fe7732b108e4dcc4e8652d3810200`) should keep their slot via `FillStreamLib.storeAt(LEGACY_SLOT)` or migrate state before switching to `defaultStore()`. Indexers should subscribe to `FillAccepted` / `FillIgnored`. Wire domain tags (`"elysium-verdict/v2"`, `"elysium-batch-verdict/v2"`, `"elysium-fill-verdict/v2"`) and callback selectors are unchanged.
 
-> **Upgrades & indexers:** Contracts previously deployed under `elysium.storage.FillStreamV2` (`0x8dcd468d1ceb51a94ca2c38d8a02ac48e91fe7732b108e4dcc4e8652d3810200`) must preserve their existing slot (e.g. via `FillStreamLib.storeAt(LEGACY_SLOT)`) or migrate state before adopting `elysium.storage.FillStream` / `defaultStore()`. Off-chain indexers should update event subscriptions from `FillAcceptedV2` / `FillIgnoredV2` to `FillAccepted` / `FillIgnored`. The signed domain tag strings (`"elysium-verdict/v2"`, `"elysium-batch-verdict/v2"`, `"elysium-fill-verdict/v2"`) and callback selectors (`onVerdict`, `onBatchVerdict`, `onFillVerdict`) are unchanged.
+### What to call where
 
-| Entrypoint | Call | Notes |
+| Where | Call | Notes |
 |---|---|---|
-| `onVerdict` (place) | `notePlace(s, id, status, filledSz)` | Credits an `Accepted` filled size to element 0. |
-| `onVerdict` (modify) | `noteModify(s, id, status)` | Settles the modify intent only. |
-| `onVerdict` (other actions) | `settle(s, id, status)` | Replay guard only. |
-| `onBatchVerdict` (place) | `notePlaceBatch(s, id, status, statuses, filledSzs)` | |
-| `onBatchVerdict` (modify) | `noteModifyBatch(s, id, status, statuses, placeIds, elems)` | `placeIds[j]` / `elems[j]` identify the rung targeted by element `j` from receiver state. |
-| Modify emit transaction | `expectModify(s, placeId, element, modifyId)` per rung | Required for modify tracking; omitting it causes every modify `TERMINAL` to flag as unlinked. |
-| `onFillVerdict` | `applyFill(s, id, f)` | Call after decoding `f = VerdictLib.decodeFill(fill)` and verifying against `f.placedBy`'s emit-time agent. Returns `0` when applied, or an `IGNORED_*` reason code. |
-| Post-reconciliation | `clearReconcile(s, placeId, element)` | Clears `needsReconcile` after off-stream verification. |
+| Place / modify emit tx | `_recordIntentAgent(id)` (+ `expectModify(s, placeId, elem, modifyId)` for modifies) | Also record which intents are modifies and which `(placeId, elem)` rungs they target. |
+| `onVerdict` | `notePlace` / `noteModify` / `settle` | Verify signature + check gas first. |
+| `onBatchVerdict` | `notePlaceBatch` / `noteModifyBatch` | Pass your recorded `placeIds` / `elems` to `noteModifyBatch`. |
+| `onFillVerdict` | `decodeFill` → verify against `f.placedBy`'s agent → `applyFill(s, id, f)` | Returns `0` when applied, or an `IGNORED_*` reason code. |
+| After reconciliation | `clearReconcile(s, placeId, element)` | Clears `needsReconcile`. |
 
 Views: `rungOf` (`position`, `cumQuote`, `headFilled`, `terminal`, `needsReconcile`), `intentOf`, `headOf`, `fillSeen`, `lastActivity`.
 
-**Receiver-managed state:**
-1. **Emit-time agent per place and modify** (`_recordIntentAgent(id)` in `ElysiumCoreLinked`). Verdicts for `id` verify against the agent recorded for `id`. Fill reports decode `f = VerdictLib.decodeFill(fill)` and verify against the agent recorded for **`f.placedBy`** — not `id` — because a modify emitted after an agent rotation signs subsequent fill reports under the new agent while keeping the place's `intentId`.
-2. **Place vs. modify classification and modify targets.** A verdict does not indicate whether its intent was a place or a modify, nor which rungs a modify targeted. Record a map of modify intent IDs to `(placeId, element)` targets at emit; any ID not recorded as a modify is treated as a place.
+### Minimal receiver pattern
 
-**Verify signatures first — including unfamiliar nonzero statuses.** The library trusts caller-supplied statuses and sizes, so verify every delivery with `VerdictLib.require*SignedBy` (or `recover*` + `_requireIntentAgent`) before calling `FillStreamLib`. Unfamiliar nonzero scalar, batch, and element statuses are signature-verified over the raw wire status first, then normalized to `Unknown` (`STATUS_UNKNOWN` / `EL_UNKNOWN`); zero statuses always revert. `onFill(s, agent, …)` verifies against the passed `agent` (supply the emit-time agent of `f.placedBy`).
-
-**Verify gas before settling.** Relayers control callback gas. Settling before a `try`-wrapped reaction allows a gas-starved delivery to consume the settlement while dropping the reaction, causing subsequent honest deliveries to revert as replays. Call `VerdictLib.requireGas(VerdictLib.forwardable(reactionGas, overhead))` prior to settlement.
+Always **verify signatures first** (over raw wire statuses before normalizing unfamiliar nonzero statuses to `Unknown`; zero always reverts) and **check remaining gas before settling** (`VerdictLib.requireGas(VerdictLib.forwardable(reactionGas, overhead))`):
 
 ```solidity
 import {ElysiumCoreLinked} from "elysium-lib/contracts/ElysiumCoreLinked.sol";
@@ -82,12 +87,11 @@ contract Ladder is ElysiumCoreLinked {
     struct ModifyTarget { bytes32 placeId; uint8[] elems; }
     mapping(bytes32 modifyId => ModifyTarget) internal _modifies;
 
-    // Emit side, in the same transaction as a place's emit:
+    // Emit side — call in the same transaction as emitIntentWithOptions:
     function _trackPlace(bytes32 placeId) internal {
         _recordIntentAgent(placeId);
     }
 
-    // Emit side, in the same transaction as a modify's emit:
     function _trackModify(bytes32 modifyId, bytes32 placeId, uint8[] memory elems) internal {
         _recordIntentAgent(modifyId);
         FillStreamLib.Store storage s = FillStreamLib.defaultStore();
@@ -97,43 +101,44 @@ contract Ladder is ElysiumCoreLinked {
 
     function onVerdict(bytes32 id, uint8 status, uint64 coreHeight, uint128 filledSz, bytes calldata sig) external {
         VerdictLib.requireSignedBy(_activeIntentAgent(id), id, status, coreHeight, filledSz, sig);
+        VerdictLib.requireGas(VerdictLib.forwardable(REACTION_GAS, OVERHEAD_GAS));
         FillStreamLib.Store storage s = FillStreamLib.defaultStore();
         if (_modifies[id].placeId != bytes32(0)) s.noteModify(id, status);
         else s.notePlace(id, status, filledSz);
         // ...react
     }
 
-    // onBatchVerdict: requireBatchSignedBy(_activeIntentAgent(id), ...), then notePlaceBatch,
-    // or noteModifyBatch with placeIds / elems built from _modifies[id].
+    // onBatchVerdict: requireBatchSignedBy(_activeIntentAgent(id), ...), requireGas, then notePlaceBatch
+    // or noteModifyBatch using placeIds / elems from _modifies[id].
 
     function onFillVerdict(bytes32 id, bytes calldata fill, bytes calldata sig) external {
         VerdictLib.Fill memory f = VerdictLib.decodeFill(fill);
         VerdictLib.requireFillSignedBy(_activeIntentAgent(f.placedBy), id, fill, sig);
+        VerdictLib.requireGas(VerdictLib.forwardable(FILL_REACTION_GAS, FILL_OVERHEAD_GAS));
         if (FillStreamLib.defaultStore().applyFill(id, f) != 0) return; // ignored (R3/R4)
-        // ...react: FillStreamLib.defaultStore().rungOf(id, f.element).position is the rung's filled size
+        // ...react (cross-check EL1Read before releasing value)
     }
 }
 ```
 
-A complete reference receiver is in `test/helpers/FillStreamReceiver.sol`.
+See [test/helpers/FillStreamReceiver.sol](../test/helpers/FillStreamReceiver.sol) for a full compiling reference receiver.
 
-### Edge Cases
+## Important Edge Cases
 
-- **A batch's `Refused`, `Shed`, `NotSubmitted` and `Unknown` arrive through scalar `onVerdict`**, not `onBatchVerdict`, so a contract that emits batches needs both callbacks. Such a verdict covers every element.
-- **A batch's `Unknown` is final in practice.** The library records it as replaceable because it can't tell it from a scalar `Unknown`, but the enclave never replaces a batch's `Unknown`. Reconcile each element by cloid instead of waiting.
-- **A modify element `Error` doesn't mean nothing rests**: for some errors the target order still rests and still reports. Re-place a rung only once its stream reports `TERMINAL`, a `FINAL` has arrived, or a cancel by the target cloid comes back `Cancelled` or `Gone`.
-- **Use a fresh cloid for every place and modify** (leave `cloid` zero and the enclave derives one). Then reconciling by cloid is conclusive, and a stale modify fails on HyperCore instead of silently repricing.
+- **Batch-level failures arrive on scalar `onVerdict`:** A batch's `Refused`, `Shed`, `NotSubmitted`, and `Unknown` come through `onVerdict`, not `onBatchVerdict` — so any contract emitting batches must implement both callbacks.
+- **A batch's `Unknown` is final in practice:** The enclave never replaces a batch's `Unknown`. Reconcile each element by cloid rather than waiting.
+- **A modify element `Error` doesn't mean nothing rests:** For some errors the original order keeps resting and filling. Re-place a rung only once a cancel by the target cloid returns `Cancelled` or `Gone`, or `EL1Read.orderByCloid` / `openOrders` confirms nothing rests (remember `TERMINAL` is host-witnessed and `orderByCloid` `state == 0` is conclusive only when `completeSinceMs <= orderPlacedAtMs`).
+- **Always use a fresh `cloid`** (leave `cloid == 0` so the precompile/enclave derives one). That keeps cloid reconciliation unambiguous and ensures stale modifies fail cleanly on HyperCore instead of repricing the wrong order.
 
 ## Configuring Fill Reports
 
-Fill reports are requested on the emit, through `IntentOptions` (`EL1Write.emitIntentWithOptions`):
+Request fill reports in `IntentOptions` on `EL1Write.emitIntentWithOptions`:
 
-- **Place:** `maxFills` (the most reports the place's streams may receive, shared by all its rungs), `fillGasLimit` (gas for each `onFillVerdict`), and optionally `minFillNotional` (coalesces small trades into one report). It needs a callback (`FillsNeedCallback`) and a limit order or batch of them (`FillsNeedOrder`).
-- **Modify:** `addFills` buys that many extra report slots for **each** element of the modify, at the modify's `fillGasLimit`.
+- **On a place:** set `maxFills` (total report slots shared across all rungs of the place), `fillGasLimit` (gas per `onFillVerdict` call), and optionally `minFillNotional` (coalesces small trades into fewer reports). Requires a callback (`callbackTo == address(this)`) and a limit order or batch limit order.
+- **On a modify:** set `addFills` to buy that many extra report slots **per element** of the modify, at the modify's `fillGasLimit`.
 
-Sizing:
-- `maxFills` must be at least the number of elements (`FillsBelowElements`), because each rung's ending report takes one reserved slot. `maxFills == elements` gives ending reports only; declare at least twice the element count for ordinary reports too. Expect fewer reports than trades.
-- Every slot is reserved from callback escrow at emit: `maxVerdictFee + maxFillFee × (maxFills + addFills × elements)`. `EL1Write.quoteCallback(action, opts)` quotes it. A delivered report is billed at most its cap; an undelivered one is refunded.
-- Size `fillGasLimit` to your `onFillVerdict`, library and reaction included. `test/FillStreamLib.t.sol` measures the library's share for typical deliveries.
-
-When fees on the chain rise above what a slot was bought at, reports wait, and an ordinary report may be dropped. That loses nothing, because the next report's `cumSz` carries it. An ending report is kept for up to a day.
+**Sizing tips:**
+- `maxFills` must be at least the number of elements (each rung's ending report consumes one slot). Set `maxFills` to at least `2x` the element count if you want intermediate fill reports as well as ending reports.
+- Every slot is reserved from callback escrow at emit (`maxVerdictFee + maxFillFee * (maxFills + addFills * elements)` via `EL1Write.quoteCallback`, with `1.5x` headroom recommended). Undelivered slots are refunded.
+- Size `fillGasLimit` to cover your entire `onFillVerdict` (library + reaction). See `test/FillStreamLib.t.sol` for library gas benchmarks.
+- If chain gas fees spike above a slot's cap, reports wait and ordinary intermediate reports may be dropped — nothing is lost because the next report's `cumSz` carries the cumulative total. Ending reports are retained for up to a day.

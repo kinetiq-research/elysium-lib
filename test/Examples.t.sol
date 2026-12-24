@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
+import {CoreLinkedProtocol} from "../examples/CoreLinkedProtocol.sol";
 import {QuickstartReader} from "../examples/QuickstartReader.sol";
 import {QuickstartTrader} from "../examples/QuickstartTrader.sol";
+import {ElysiumAccountFactory} from "../src/contracts/ElysiumAccountFactory.sol";
+import {CoreAccount} from "../src/contracts/hyperevm/CoreAccount.sol";
+import {CoreAccountFactory} from "../src/contracts/hyperevm/CoreAccountFactory.sol";
+import {ICoreAccount} from "../src/interfaces/ICoreAccount.sol";
 import {EL1Read} from "../src/libraries/EL1Read.sol";
 import {EL1Write} from "../src/libraries/el1write/EL1Write.sol";
 import {FillStreamLib} from "../src/libraries/el1write/FillStreamLib.sol";
@@ -147,5 +152,112 @@ contract ExamplesTest is EL1ReadTestBase, EL1WriteTestBase {
         assertEq(oh, 603);
         assertEq(resting, 0);
         assertEq(fillsNext, 1);
+    }
+
+    function test_coreLinkedProtocol_sameAddressPath() public {
+        bytes32 salt = keccak256("example-same-address");
+        uint256 snap = vm.snapshotState();
+
+        // 1. Elysium side: deploy via ElysiumAccountFactory at deterministic CREATE3 address A
+        vm.prank(address(0xFAC7));
+        ElysiumAccountFactory elF = new ElysiumAccountFactory();
+        address factoryAddr = address(elF);
+        address predictedA = elF.computeAddress(address(0xD391), salt);
+
+        vm.prank(address(0xD391));
+        address deployedEl = elF.deployElysium(
+            salt,
+            abi.encodePacked(
+                type(CoreLinkedProtocol).creationCode, abi.encode(address(0x0A11CE), uint32(1), factoryAddr, address(0))
+            )
+        );
+        assertEq(deployedEl, predictedA);
+
+        CoreLinkedProtocol proto = CoreLinkedProtocol(payable(deployedEl));
+        {
+            (uint32 ep, uint32 hr, address linkedCore, address activeAgent, address aliasedCore) = proto.linkStatus();
+            assertEq(ep, 1);
+            assertEq(hr, 0);
+            assertEq(linkedCore, predictedA);
+            assertEq(activeAgent, address(0));
+
+            vm.prank(aliasedCore);
+            proto.onAgentRotated(1, 5, agent1);
+            assertEq(proto.currentAgent(), agent1);
+        }
+
+        {
+            vm.deal(address(0x0A11CE), 1 ether);
+            vm.prank(address(0x0A11CE));
+            (bytes32 intentId, uint128 cloid, uint256 reserve) =
+                proto.placeLimitOrder{value: 0.1 ether}(0, true, 95_000e8, 1e8, 2 gwei);
+            assertEq(cloid, EL1Write.cloidFor(intentId));
+            assertGt(reserve, 0);
+            deliverVerdict(address(proto), AGENT_PK_1, intentId, VerdictLib.STATUS_ACCEPTED, 700, 0);
+        }
+
+        // 2. HyperEVM side: deploy 45-byte EIP-1167 CoreAccount at exact same address A
+        vm.revertToState(snap);
+        vm.chainId(998);
+        CoreAccount impl = new CoreAccount();
+        vm.prank(address(0xFAC7));
+        CoreAccountFactory coreF = new CoreAccountFactory(address(impl));
+        assertEq(address(coreF), factoryAddr);
+
+        ICoreAccount.InitConfig memory cfg = ICoreAccount.InitConfig({
+            owner: address(0x0A11CE),
+            epoch: 1,
+            parentX: 0x79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798,
+            parentYOdd: false,
+            model: 0,
+            ownerActionsEnabled: false
+        });
+        vm.prank(address(0xD391));
+        address deployedCore = coreF.deployCoreAccount(salt, cfg);
+        assertEq(deployedCore, predictedA);
+        assertEq(deployedCore.code.length, 45);
+        assertEq(CoreAccount(payable(deployedCore)).elysiumAccount(), predictedA);
+    }
+
+    function test_coreLinkedProtocol_separateAddressPath() public {
+        address deployer = address(0xD391);
+        address owner = address(0x0A11CE);
+        bytes32 salt = keccak256("example-existing");
+
+        // 1. Existing standalone Elysium contract (deployed outside ElysiumAccountFactory)
+        CoreLinkedProtocol standalone = new CoreLinkedProtocol(owner, 1, address(0), address(0));
+        assertEq(standalone.coreAccount(), address(0));
+
+        // 2. HyperEVM side: deploy separate-address 45-byte EIP-1167 CoreAccount bound to standalone
+        vm.chainId(998);
+        CoreAccount impl = new CoreAccount();
+        CoreAccountFactory coreF = new CoreAccountFactory(address(impl));
+        ICoreAccount.InitConfig memory cfg = ICoreAccount.InitConfig({
+            owner: owner,
+            epoch: 1,
+            parentX: 0x79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798,
+            parentYOdd: false,
+            model: 0,
+            ownerActionsEnabled: false
+        });
+        address predictedCore = coreF.computeDirectExistingAccountAddress(deployer, address(standalone), salt);
+        vm.prank(deployer);
+        address deployedCore = coreF.deployDirectForExistingElysium(address(standalone), salt, cfg);
+        assertEq(deployedCore, predictedCore);
+        assertTrue(deployedCore != address(standalone));
+        assertEq(deployedCore.code.length, 45);
+        assertEq(CoreAccount(payable(deployedCore)).elysiumAccount(), address(standalone));
+
+        // 3. Elysium side: link standalone contract to deployedCore (one-time)
+        vm.prank(owner);
+        standalone.linkExistingCoreAccount(1, deployedCore);
+        (uint32 ep, uint32 hr, address linkedCore,,) = standalone.linkStatus();
+        assertEq(ep, 1);
+        assertEq(hr, 0);
+        assertEq(linkedCore, deployedCore);
+
+        vm.prank(owner);
+        vm.expectRevert(CoreLinkedProtocol.CoreLinkAlreadyInitialized.selector);
+        standalone.linkExistingCoreAccount(1, deployedCore);
     }
 }
