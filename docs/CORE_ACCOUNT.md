@@ -2,8 +2,6 @@
 
 `CoreAccount` ([src/contracts/hyperevm/CoreAccount.sol](../src/contracts/hyperevm/CoreAccount.sol)) is the canonical HyperEVM companion contract paired with an Elysium protocol contract using `EL1Write` ([ElysiumCoreLinked.sol](../src/contracts/ElysiumCoreLinked.sol)).
 
-Because HyperEVM's `CoreWriter` (`0x3333333333333333333333333333333333333333`) attributes actions to `msg.sender`, **`address(this)` IS the HyperCore account**.
-
 ---
 
 ## 1. Architecture & Deployment Model
