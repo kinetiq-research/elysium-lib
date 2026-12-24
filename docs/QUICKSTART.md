@@ -48,36 +48,17 @@ This walkthrough takes you end-to-end on **Elysium Testnet (`99801`) + HyperEVM 
 
 ---
 
-## 1. Install & Compiler Setup
+## 1. Clone the Repository
 
-In an existing Foundry project (or clone `elysium-lib` directly to run the bundled examples):
+The commands in this quickstart use the bundled example contracts, Foundry script (`examples/DeployCoreAccount.s.sol`), and testnet shard pubkeys (`config/shards/testnet-99801.json`) from this repository. Clone it with submodules and verify the build:
 
 ```bash
-forge install kinetiq-research/elysium-lib
-
-# If cloning elysium-lib directly:
-git submodule update --init --recursive
+git clone --recurse-submodules https://github.com/kinetiq-research/elysium-lib.git
+cd elysium-lib
+forge build
 ```
 
-Pinned submodules: `lib/forge-std` (`429be6ed`, `v1.18.0`), `lib/openzeppelin-contracts` (`56a3de2c`), `lib/openzeppelin-contracts-upgradeable` (`c9f48f0d`, `v5.6.0`), `lib/solady` (`017c8fcf`, `v0.1.27`).
-
-Add to your project's `remappings.txt` (required so Forge maps `elysium-lib/` to `src/` instead of the repo root):
-
-```txt
-elysium-lib/=lib/elysium-lib/src/
-```
-
-Add to `foundry.toml`:
-
-```toml
-[profile.default]
-solc = "0.8.28"
-evm_version = "cancun"
-optimizer = true
-optimizer_runs = 200
-```
-
-> **Contract size tip:** If a single contract combines `EL1Read`, `EL1Write`, `ElysiumCoreLinked`, `FillStreamLib`, and `VerdictLib`, enable `via_ir = true` or lower `optimizer_runs` to stay comfortably under the 24 KB EIP-170 runtime limit.
+*(If you already cloned without `--recurse-submodules`, run `git submodule update --init --recursive` first. Ready to add `elysium-lib` as a dependency in your own Foundry project instead? See [§7. Installing into an Existing Foundry Project](#7-installing-into-an-existing-foundry-project).)*
 
 ---
 
@@ -439,7 +420,37 @@ In your `IEL1WriteCallback` handlers ([examples/CoreLinkedProtocol.sol](../examp
 
 ---
 
-## 7. Reference Docs
+## 7. Installing into an Existing Foundry Project
+
+To use `elysium-lib` as a library dependency inside your own Foundry project:
+
+```bash
+forge install kinetiq-research/elysium-lib
+```
+
+Pinned submodules: `lib/forge-std` (`429be6ed`, `v1.18.0`), `lib/openzeppelin-contracts` (`56a3de2c`), `lib/openzeppelin-contracts-upgradeable` (`c9f48f0d`, `v5.6.0`), `lib/solady` (`017c8fcf`, `v0.1.27`).
+
+Add to your project's `remappings.txt` (required so Forge maps `elysium-lib/` to `src/` instead of the repo root):
+
+```txt
+elysium-lib/=lib/elysium-lib/src/
+```
+
+Add to `foundry.toml`:
+
+```toml
+[profile.default]
+solc = "0.8.28"
+evm_version = "cancun"
+optimizer = true
+optimizer_runs = 200
+```
+
+> **Contract size tip:** If a single contract combines `EL1Read`, `EL1Write`, `ElysiumCoreLinked`, `FillStreamLib`, and `VerdictLib`, enable `via_ir = true` or lower `optimizer_runs` to stay comfortably under the 24 KB EIP-170 runtime limit.
+
+---
+
+## 8. Reference Docs
 
 | Topic | Guide |
 |---|---|
