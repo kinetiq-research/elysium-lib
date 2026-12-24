@@ -156,8 +156,12 @@ contract CoreAccount is Initializable, Ownable2StepUpgradeable, ReentrancyGuardT
 
     // --------------------------------------------------------- configuration (linked Elysium, or owner if ownerActionsEnabled)
 
-    /// @notice Updates enclave shard parent public key for a strictly newer epoch (e.g. shard key migration).
-    function updateShardParent(uint32 newEpoch, bytes32 newParentX, bool newParentYOdd) external onlyAuthorized {
+    /// @inheritdoc ICoreAccount
+    function updateShardParent(
+        uint32 newEpoch,
+        bytes32 newParentX,
+        bool newParentYOdd
+    ) external override onlyAuthorized {
         AccountStorage storage $ = _store();
         if (newEpoch <= $.epoch) revert EpochNotMonotonic(newEpoch, $.epoch);
         $.epoch = newEpoch;

@@ -82,6 +82,14 @@ interface ICoreAccount {
 
     function initialize(address elysiumAccount_, InitConfig calldata cfg_) external payable;
 
+    // --------------------------------------------------------- configuration
+
+    /// @notice Updates the enclave shard parent public key for a strictly newer epoch (e.g. an enclave root-key
+    ///         migration). Callable by `linkedElysium` (via Outbox) or by `owner` while `ownerActionsEnabled` is
+    ///         `true`. Once `ownerActionsEnabled` is `false` (or ownership is renounced), only `linkedElysium` can
+    ///         call this — keep an Elysium-side governance/admin path dispatching it via `_sendToCoreAccount`.
+    function updateShardParent(uint32 newEpoch, bytes32 newParentX, bool newParentYOdd) external;
+
     // --------------------------------------------------------- agent rotation
 
     /// @notice Approves a fresh enclave agent on HyperCore and syncs it to `elysiumAccount` in one call, so Elysium
