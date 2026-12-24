@@ -568,6 +568,57 @@ contract FillStreamLibTest {
         require(!r.rung(id, 0).needsReconcile && r.rung(id, 0).terminal, "cleared, still ended");
     }
 
+    function test_R4_stopped_ends_stream_and_flags_reconcile_even_when_linked() public {
+        bytes32 id = keccak256("r4s");
+        _verdict(id, VerdictLib.STATUS_ACCEPTED, 0);
+
+        // FILL_STOPPED (8) with placedBy == head: applies cumSz/cumQuote, ends the stream, and
+        // unconditionally flags needsReconcile (order may still be open on HyperCore).
+        vm.expectEmit(true, false, false, true);
+        emit L.StreamStopped(id, 0, id);
+        _fillTo(id, 0, 1, VerdictLib.FILL_STOPPED, 4, id);
+
+        L.Rung memory g = r.rung(id, 0);
+        require(g.terminal && g.needsReconcile && !g.headFilled && g.position == 4, "stopped: ended + needsReconcile");
+
+        // Any subsequent report is ignored (stream ended as on TERMINAL)
+        vm.expectEmit(true, false, false, true);
+        emit L.FillIgnored(id, 0, 2, L.IGNORED_AFTER_TERMINAL);
+        _fillTo(id, 0, 2, 0, 9, id);
+        require(r.rung(id, 0).position == 4, "position frozen after stopped");
+
+        // Reconciling clears needsReconcile while keeping the stream ended
+        r.clearReconcile(id, 0);
+        require(!r.rung(id, 0).needsReconcile && r.rung(id, 0).terminal, "cleared, still ended");
+    }
+
+    function test_R4_stopped_after_modify_flags_reconcile_and_does_not_mark_head_filled() public {
+        bytes32 id = keccak256("r4sm");
+        bytes32 m = keccak256("r4sm.m");
+        _verdict(id, VerdictLib.STATUS_ACCEPTED, 0);
+        r.trackModify(m, id, _one(0));
+
+        vm.expectEmit(true, false, false, true);
+        emit L.StreamStopped(id, 0, m);
+        _fillTo(id, 0, 1, VerdictLib.FILL_STOPPED, 6, m);
+
+        L.Rung memory g = r.rung(id, 0);
+        require(g.terminal && g.needsReconcile && !g.headFilled && g.position == 6, "stopped on head modify");
+    }
+
+    function test_R4_stopped_on_never_rested_place_is_still_ignored() public {
+        bytes32 id = keccak256("r4sn");
+        _verdict(id, VerdictLib.STATUS_REJECTED, 0);
+
+        vm.expectEmit(true, false, false, true);
+        emit L.FillIgnored(id, 0, 1, L.IGNORED_NEVER_RESTED);
+        _fillTo(id, 0, 1, VerdictLib.FILL_STOPPED, 4, id);
+
+        L.Rung memory g = r.rung(id, 0);
+        require(!g.terminal && !g.needsReconcile && g.position == 0, "R3 ignores stopped on never-rested");
+        require(r.fillSeen(id, 1), "R1 still marks seq seen");
+    }
+
     function test_R4_last_activity_feeds_the_timeout() public {
         bytes32 id = keccak256("r4a");
         require(r.lastActivity(id, 0) == 0, "nothing yet");

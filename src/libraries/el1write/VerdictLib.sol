@@ -65,6 +65,7 @@ library VerdictLib {
     uint8 internal constant FILL_FINAL = 1; // head order fully filled (`orderCumSz == sz`)
     uint8 internal constant FILL_CROSSED = 2; // fill took liquidity (host-witnessed: the host's word)
     uint8 internal constant FILL_TERMINAL = 4; // no later report follows for this element (host-witnessed: the host's word)
+    uint8 internal constant FILL_STOPPED = 8; // host stopped watching without confirming order closed (host-witnessed; reconcile via EL1Read)
 
     // --------------------------------------------------------- structs & errors
 

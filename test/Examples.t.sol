@@ -94,8 +94,8 @@ contract ExamplesTest is EL1ReadTestBase, EL1WriteTestBase {
         (uint256 availAfter,) = trader.escrowStatus();
         assertEq(availAfter, 1 ether - totalReserve);
 
-        // 3. Deliver STOPPED (8) verdict signed by emit-time agent1 -> verified & stored as ProvisionalUnknown
-        deliverVerdict(address(trader), AGENT_PK_1, intentId, 8, 601, 0);
+        // 3. Deliver an unfamiliar nonzero verdict status (99) signed by emit-time agent1 -> ProvisionalUnknown
+        deliverVerdict(address(trader), AGENT_PK_1, intentId, 99, 601, 0);
 
         // 4. Rotate link to agent2; earlier order's replacement verdict & fill still verify against agent1
         trader.advanceLink(2, agent2);
@@ -127,6 +127,36 @@ contract ExamplesTest is EL1ReadTestBase, EL1WriteTestBase {
         assertEq(rung.position, 100_000_000);
         assertTrue(rung.headFilled);
         assertTrue(rung.terminal);
+        assertFalse(rung.needsReconcile);
+
+        // 4b. A second order whose fill stream ends with FILL_STOPPED (8) flags needsReconcile
+        (bytes32 stoppedId,,) = trader.placeLimitOrderAtMark(0, true, 1e8, 2 gwei, 1);
+        deliverVerdict(address(trader), AGENT_PK_2, stoppedId, VerdictLib.STATUS_ACCEPTED, 604, 0);
+        deliverFill(
+            address(trader),
+            AGENT_PK_2,
+            stoppedId,
+            VerdictLib.Fill({
+                element: 0,
+                seq: 0,
+                flags: VerdictLib.FILL_STOPPED,
+                step: 0,
+                tid: 0,
+                oid: 100,
+                px: 0,
+                sz: 0,
+                orderCumSz: 0,
+                cumSz: 0,
+                cumQuote: 0,
+                timeMs: 1_700_000_001_000,
+                coreHeight: 605,
+                placedBy: stoppedId
+            })
+        );
+        FillStreamLib.Rung memory stoppedRung = trader.rungPosition(stoppedId);
+        assertTrue(stoppedRung.terminal);
+        assertTrue(stoppedRung.needsReconcile);
+        assertFalse(stoppedRung.headFilled);
 
         // 5. Reconcile order via EL1Read (orderByCloid + openOrders + userFillsInfo)
         EL1Read.Order memory ord = EL1Read.Order({

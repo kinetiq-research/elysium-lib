@@ -18,7 +18,7 @@ import {IEL1WriteFillReceiver, IEL1WriteVerdictReceiver} from "elysium-lib/inter
 ///         3. Receives `onVerdict` and `onFillVerdict` callbacks (verifying `intentId` / `f.placedBy` against the
 ///            emit-time agent, checking gas before settling, and tracking fills via `FillStreamLib`).
 ///         4. Reconciles pending orders via `EL1Read.orderByCloid`, `openOrders`, and `userFillsInfo` before retrying
-///            after silence, `STATUS_UNKNOWN` (`6`), or `STOPPED` (`8`).
+///            after silence, `STATUS_UNKNOWN` (`6`), or a `FILL_STOPPED` (`8`) fill report.
 contract QuickstartTrader is IEL1WriteVerdictReceiver, IEL1WriteFillReceiver {
     using FillStreamLib for FillStreamLib.Store;
 
@@ -170,7 +170,7 @@ contract QuickstartTrader is IEL1WriteVerdictReceiver, IEL1WriteFillReceiver {
         uint128 filledSz,
         bytes calldata signature
     ) external override {
-        // Verify against the emit-time agent; unfamiliar nonzero statuses (e.g. STOPPED = 8) verify over raw status.
+        // Verify against the emit-time agent; unfamiliar nonzero verdict statuses verify over the raw wire status.
         VerdictLib.requireSignedBy(intentAgents[intentId], intentId, status, coreHeight, filledSz, signature);
         VerdictLib.requireGas(VerdictLib.forwardable(VERDICT_REACTION_GAS, VERDICT_OVERHEAD_GAS));
 
@@ -188,7 +188,7 @@ contract QuickstartTrader is IEL1WriteVerdictReceiver, IEL1WriteFillReceiver {
 
     // --------------------------------------------------------- 4. Reconciliation Before Retry
 
-    /// @notice Inspects HyperCore via `EL1Read` before retrying after silence, `STATUS_UNKNOWN` (6), or `STOPPED` (8).
+    /// @notice Inspects HyperCore via `EL1Read` before retrying after silence, `STATUS_UNKNOWN` (6), or `FILL_STOPPED` (8).
     function reconcileOrder(
         uint32 asset,
         uint128 cloid

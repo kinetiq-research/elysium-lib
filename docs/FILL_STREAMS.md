@@ -20,17 +20,17 @@ When your contract emits an order with callbacks, the enclave delivers up to two
 | Callback | When It Fires | What It Carries |
 |---|---|---|
 | **Verdict** (`onVerdict`, `onBatchVerdict`) | Once per intent, shortly after HyperCore processes it | Execution outcome (`Accepted`, `Rejected`, `Unknown`, …) and initial `filledSz`. Batch verdicts add per-element statuses (`EL_RESTING`, `EL_FILLED`, `EL_ERROR`, …). |
-| **Fill report** (`onFillVerdict`) | Opt-in & prepaid (`maxFills > 0`); fires as a **resting** order fills until it stops resting | A 120-byte **host-witnessed** report (`VerdictLib.Fill`): element index, `seq`, cumulative `cumSz` and `cumQuote`, flags (`FINAL`: current order filled fully; `TERMINAL`: host reports nothing rests on this element anymore), and `placedBy` (the intent that placed the currently resting order). |
+| **Fill report** (`onFillVerdict`) | Opt-in & prepaid (`maxFills > 0`); fires as a **resting** order fills until it stops resting or watching stops | A 120-byte **host-witnessed** report (`VerdictLib.Fill`): element index, `seq`, cumulative `cumSz` and `cumQuote`, flags (`FINAL`: current order filled fully; `TERMINAL`: host reports nothing rests on this element anymore; `STOPPED`: host stopped watching without confirming the order closed), and `placedBy` (the intent that placed the currently resting order). |
 
 **One stream per order rung:** Each element of a place intent gets one stream keyed by `(placeIntentId, element)`. When you modify that resting order, the stream follows the replacement — keeping the original `placeIntentId`, continuing `seq`, accumulating `cumSz` / `cumQuote` across the entire modify chain, and identifying the modifying intent in `placedBy`. An IOC order never rests and never produces fill reports.
 
 ## Trust Boundary: Host-Witnessed Fill Fields
 
-Every field inside a 120-byte fill report (`VerdictLib.Fill`) — including `px`, `sz`, `orderCumSz`, `cumSz`, `cumQuote`, `FILL_CROSSED`, and `FILL_TERMINAL` — is **host-witnessed** (the executor host's word), **not** directly attested HyperCore state. The enclave signs a report only after checking it against the order chain it subscribed, with specific bounds:
+Every field inside a 120-byte fill report (`VerdictLib.Fill`) — including `px`, `sz`, `orderCumSz`, `cumSz`, `cumQuote`, `FILL_CROSSED`, `FILL_TERMINAL`, and `FILL_STOPPED` — is **host-witnessed** (the executor host's word), **not** directly attested HyperCore state. The enclave signs a report only after checking it against the order chain it subscribed, with specific bounds:
 
 - **Price is checked on the limit side only:** a buy has no floor and a sell has no ceiling, so prices better than the limit (and a sell's quote proceeds) are the host's word.
 - **Size is bounded by the chain's additive `cum_bound`, not one order's `sz`:** each linked modify adds its `sz` to `cum_bound` and the bound never shrinks (even if a modify never landed on HyperCore). `FillStreamLib.applyFill` records `max(v.cumSz)` and `max(v.cumQuote)` without capping them.
-- **`FILL_CROSSED` and `FILL_TERMINAL` are the host's word:** a dishonest host can emit `TERMINAL` early while an order still rests on HyperCore.
+- **`FILL_CROSSED`, `FILL_TERMINAL`, and `FILL_STOPPED` are the host's word:** a dishonest host can emit `TERMINAL` early while an order still rests on HyperCore, and `FILL_STOPPED` (`8`) explicitly means the host stopped watching (e.g., hit its open-watch cap) **without** confirming the order closed.
 
 **Required integrator rules:**
 1. **Never pay out funds or release user value from fill-report `cumQuote` / `position` totals alone.** Cross-check settled proceeds and balances against `EL1Read` (`orderByCloid`, `userFills`, `spotBalance` / `position2`) before releasing value.
@@ -47,7 +47,7 @@ Callbacks can be replayed by anyone and can arrive in any order (a fill report c
 | Fill report replayed by a relayer | **R1** | One bit per `(intentId, seq)`; duplicate `seq` reverts `FillAlreadySeen`. |
 | Fill reports and verdicts arrive out of order | **R2** | `Rung.position` is a running **max** of the place verdict's `filledSz` and every applied `cumSz` (never a sum), so late/out-of-order reports never double-count or shrink position. `cumQuote / position` gives the host-witnessed average fill price once fill reports arrive (a place verdict's `filledSz` raises `position` without updating `cumQuote`). Modify verdicts' `filledSz` are ignored because `cumSz` already includes them. |
 | Reports arrive for an order that never rested | **R3** | Tracks non-resting elements per place and per modify; reports on them are ignored (`FillIgnored` with reason code). |
-| A modify fails to link and an older order closes | **R4** | `expectModify` records the latest modify per rung at emit. A `TERMINAL` whose `placedBy` isn't that head sets `Rung.needsReconcile` and emits `StreamUnlinkedOnTerminal`. `FINAL` sets `Rung.headFilled` only when `placedBy` matches the head. |
+| A modify fails to link, or the host stops watching | **R4** | `expectModify` records the latest modify per rung at emit. A `TERMINAL` (`4`) whose `placedBy` isn't that head sets `Rung.needsReconcile` and emits `StreamUnlinkedOnTerminal`. A `STOPPED` (`8`, `FILL_STOPPED`) ends the stream (`Rung.terminal = true`), unconditionally sets `Rung.needsReconcile = true`, and emits `StreamStopped` — reconcile via `EL1Read` because the order may still be resting. `FINAL` (`1`) sets `Rung.headFilled` only when `placedBy` matches the head. |
 
 Three properties follow from these rules:
 - **Reports apply immediately**, even before a place verdict arrives (buffering risks permanent loss if the verdict never lands or reverts).
