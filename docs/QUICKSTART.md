@@ -44,40 +44,21 @@ This walkthrough takes you end-to-end on **Elysium Testnet (`99801`) + HyperEVM 
       cast send 0x11178Df40CBf87a4343f4B3F8B09B366ceFA8Ec0 "depositEth()" \
         --value 0.1ether --rpc-url https://rpc.hyperliquid-testnet.xyz/evm --private-key "$PRIVATE_KEY"
       ```
-  - **`>= 15 USDC` on HyperCore Testnet** (held by any already-activated HyperCore account) to activate your predicted `CoreAccount` address (1 USDC one-time fee) and fund margin above HyperCore's `$10` minimum perp order notional.
+  - **`20 testnet USDC` on HyperCore Testnet** (held by any already-activated HyperCore account) to activate your predicted `CoreAccount` address (1 USDC one-time activation fee, leaving ~19 USDC) and fund the `15 USDC` Perp transfer in [§5.2](#52-action-1--move-usdc-from-spot--perp-usdclasstransfer-action-7) above HyperCore's `$10` minimum perp order notional.
 
 ---
 
-## 1. Install & Compiler Setup
+## 1. Clone the Repository
 
-In an existing Foundry project (or clone `elysium-lib` directly to run the bundled examples):
+The commands in this quickstart use the bundled example contracts, Foundry script (`examples/DeployCoreAccount.s.sol`), and testnet shard pubkeys (`config/shards/testnet-99801.json`) from this repository. Clone it with submodules and verify the build:
 
 ```bash
-forge install kinetiq-research/elysium-lib
-
-# If cloning elysium-lib directly:
-git submodule update --init --recursive
+git clone --recurse-submodules https://github.com/kinetiq-research/elysium-lib.git
+cd elysium-lib
+forge build
 ```
 
-Pinned submodules: `lib/forge-std` (`429be6ed`, `v1.18.0`), `lib/openzeppelin-contracts` (`56a3de2c`), `lib/openzeppelin-contracts-upgradeable` (`c9f48f0d`, `v5.6.0`), `lib/solady` (`017c8fcf`, `v0.1.27`).
-
-Add to your project's `remappings.txt` (required so Forge maps `elysium-lib/` to `src/` instead of the repo root):
-
-```txt
-elysium-lib/=lib/elysium-lib/src/
-```
-
-Add to `foundry.toml`:
-
-```toml
-[profile.default]
-solc = "0.8.28"
-evm_version = "cancun"
-optimizer = true
-optimizer_runs = 200
-```
-
-> **Contract size tip:** If a single contract combines `EL1Read`, `EL1Write`, `ElysiumCoreLinked`, `FillStreamLib`, and `VerdictLib`, enable `via_ir = true` or lower `optimizer_runs` to stay comfortably under the 24 KB EIP-170 runtime limit.
+*(If you already cloned without `--recurse-submodules`, run `git submodule update --init --recursive` first. Ready to add `elysium-lib` as a dependency in your own Foundry project instead? See [§7. Installing into an Existing Foundry Project](#7-installing-into-an-existing-foundry-project).)*
 
 ---
 
@@ -131,7 +112,6 @@ Two rules whenever your contract reads HyperCore state inside a transaction:
        "$(cast abi-encode "f(uint32)" 3)" \
        --rpc-url "$ELYSIUM_RPC"
      ```
-   - **Offline (deterministic, no RPC round-trip):** Build the access list with `@elysium/el1read-sdk` (`encodeDeclaredReads` / `withEL1ReadAccessList`).
    - **Per-tx caps:** **256** total access-list slots, **32** distinct reads total (at most **8** heavy reads).
 
 See [examples/QuickstartReader.sol](../examples/QuickstartReader.sol) and [docs/EL1READ.md](EL1READ.md).
@@ -176,7 +156,7 @@ echo "Shard $SHARD: parentX=$SHARD_PARENT_X parentYOdd=$SHARD_PARENT_Y_ODD"
 
 HyperCore assigns every address one exclusive role (`user | agent | vault | subAccount | missing`). Activate `ACCOUNT` as a HyperCore `user` **before** broadcasting any deployment transaction so nobody can squat `ACCOUNT` as an API wallet.
 
-Send **`>= 15 USDC`** on HyperCore Testnet to `ACCOUNT` (1 USDC pays the one-time activation fee; the remaining USDC funds your first perp order in [§5](#5-execute-hypercore-actions-via-el1write)):
+Send **`20 testnet USDC`** on HyperCore Testnet to `ACCOUNT` (1 USDC pays the one-time activation fee, leaving ~19 USDC to cover the `15 USDC` Perp transfer in [§5.2](#52-action-1--move-usdc-from-spot--perp-usdclasstransfer-action-7)):
 - **Option A (UI):** Open `https://app.hyperliquid-testnet.xyz` → **Portfolio** → **Send** (HyperCore Spot USDC) → send `20 USDC` to `$ACCOUNT`.
 - **Option B (CLI via HyperEVM `CoreWriter`, if your `PRIVATE_KEY` EOA already holds HyperCore Spot USDC):**
   ```bash
@@ -293,22 +273,34 @@ cast call 0x0000000000000000000000000000000000003333 \
 - Calls `EL1Write.quoteCallback(action, opts)` and applies **`1.5x` fee-cap headroom** (`(vCost * 3) / 2`) so the offchain deliverer's `9/8` data-fee margin is always cleared (unused escrow is refunded).
 - Calls `EL1Write.CANONICAL.emitIntentWithOptions{value: msg.value}(action, opts)` and records `_recordIntentAgent(intentId)` so `onVerdict` verifies the emit-time agent signature.
 
-### 5.1 Quote callback escrow reserve
+### 5.1 Quote or pre-fund callback escrow
+
+`quoteOrderReserve(0)` returns the contract's required reserve (which already incorporates `CoreLinkedProtocol`'s `1.5x` headroom over bare `quoteCallback`). Because the underlying L1 data-fee estimate can drift slightly between blocks, **re-quote right before each action with a small funding buffer (e.g., `+10%`)** — or **pre-fund callback escrow once** on `0x3333` — so a slight fee uptick never reverts with `CallbackEscrowInsufficient`. Any unreserved excess remains credited to `callbackBalanceOf(ACCOUNT)`.
 
 ```bash
-# Returns (totalReserveWei, effectiveGasPriceWei) with 1.5x headroom:
-RESERVE=$(cast call "$ACCOUNT" "quoteOrderReserve(uint64)(uint256,uint64)" 0 \
-  --rpc-url "$ELYSIUM_RPC" | head -n 1 | awk '{print $1}')
-echo "Per-action callback reserve (wei): $RESERVE"
+# Helper: re-quote fresh with a +10% funding buffer before each emit
+quote_reserve() {
+  local raw
+  raw=$(cast call "$ACCOUNT" "quoteOrderReserve(uint64)(uint256,uint64)" 0 \
+    --rpc-url "$ELYSIUM_RPC" | head -n 1 | awk '{print $1}')
+  echo $(( raw * 11 / 10 ))
+}
+
+echo "Current buffered reserve (wei): $(quote_reserve)"
+
+# Optional alternative: pre-fund 0.001 HYPE once on 0x3333 (then you can pass --value 0 on each emit):
+# cast send 0x0000000000000000000000000000000000003333 "fundCallbacks(address)" "$ACCOUNT" \
+#   --value 0.001ether --rpc-url "$ELYSIUM_RPC" --private-key "$PRIVATE_KEY"
 ```
 
 > **Nitro gas estimation note:** Never hardcode small fixed gas limits (like `21000` or `100000`) on Elysium — Arbitrum Nitro includes `gasUsedForL1` in intrinsic gas. Let `cast send` / `eth_estimateGas` size the gas limit automatically.
 
 ### 5.2 Action 1 — Move USDC from Spot → Perp (`usdClassTransfer`, action `7`)
 
-Freshly activated HyperCore accounts hold their USDC in **Spot**. Move `15 USDC` (`15_000_000` in `1e6` scale) into Perp margin so perp orders are accepted:
+Freshly activated HyperCore accounts hold their USDC in **Spot**. Move `15 USDC` (`15_000_000` in `1e6` scale) into Perp margin:
 
 ```bash
+RESERVE=$(quote_reserve)
 XFER_TX=$(cast send "$ACCOUNT" "transferSpotToPerp(uint64,uint64)" 15000000 0 \
   --value "$RESERVE" \
   --rpc-url "$ELYSIUM_RPC" --private-key "$PRIVATE_KEY" --json | jq -r '.transactionHash')
@@ -319,6 +311,19 @@ ACTION_TOPIC=$(cast keccak "ActionEmitted(bytes32,uint24,uint256)")
 XFER_INTENT_ID=$(cast receipt "$XFER_TX" --rpc-url "$ELYSIUM_RPC" --json \
   | jq -r ".logs[] | select(.topics[0] == \"$ACTION_TOPIC\") | .topics[1]")
 echo "XFER_INTENT_ID: $XFER_INTENT_ID"
+```
+
+**Wait ~5–10 seconds and confirm the margin transfer settled before placing an order** (submitting §5.3 before the transfer lands on HyperCore will reject for insufficient margin):
+
+```bash
+# Returns (settlement, status, neverRested, settledAt) — expect settlement == 2 (Final), status == 1 (ACCEPTED):
+cast call "$ACCOUNT" "verdictState(bytes32)((uint8,uint8,uint64,uint40))" \
+  "$XFER_INTENT_ID" --rpc-url "$ELYSIUM_RPC"
+
+# Confirm 15.0 USDC is now available in HyperCore Perp margin:
+curl -s -X POST "$HYPERCORE_API" -H "Content-Type: application/json" \
+  -d "{\"type\":\"clearinghouseState\",\"user\":\"$ACCOUNT\"}" \
+  | jq '{accountValue: .marginSummary.accountValue, withdrawable}'
 ```
 
 ### 5.3 Action 2 — Read live `markPx` onchain & place a resting GTC Limit Order (`EL1Read` + `EL1Write`)
@@ -335,6 +340,7 @@ Because this transaction reads `0x0806` (`markPx`) and `0x080A` (`perpAssetInfo`
 
 ```bash
 OWNER=$(cast wallet address --private-key "$PRIVATE_KEY")
+RESERVE=$(quote_reserve)
 
 # 1. Preview the EIP-2930 access list discovered by eth_createAccessList
 #    (should include 0x...0806 key 3 and 0x...080A key 3):
@@ -365,19 +371,17 @@ echo "CLOID (uint128): $CLOID"
 
 ## 6. Verify Results Onchain & Offchain (and Clean Up)
 
-Wait ~5–10 seconds for the enclave to execute on HyperCore and `VerdictDispatcher` to deliver `onVerdict` back to your contract.
+Wait ~5–10 seconds for the enclave to execute the limit order on HyperCore and `VerdictDispatcher` to deliver `onVerdict` back to your contract.
 
-### 6.1 Verify sealed verdicts & escrow on Elysium
+### 6.1 Verify sealed order verdict & escrow on Elysium
 
 ```bash
 # Returns (settlement, status, neverRested, settledAt):
 # settlement == 2 means Final; status == 1 means STATUS_ACCEPTED
 cast call "$ACCOUNT" "verdictState(bytes32)((uint8,uint8,uint64,uint40))" \
-  "$XFER_INTENT_ID" --rpc-url "$ELYSIUM_RPC"
-cast call "$ACCOUNT" "verdictState(bytes32)((uint8,uint8,uint64,uint40))" \
   "$ORDER_INTENT_ID" --rpc-url "$ELYSIUM_RPC"
 
-# Inspect callback escrow & pending refund balance on 0x3333:
+# Inspect available callback escrow & pending refund balance on 0x3333:
 cast call 0x0000000000000000000000000000000000003333 \
   "callbackBalanceOf(address)(uint256)" "$ACCOUNT" --rpc-url "$ELYSIUM_RPC"
 cast call 0x0000000000000000000000000000000000003333 \
@@ -403,6 +407,7 @@ curl -s -X POST "$HYPERCORE_API" -H "Content-Type: application/json" \
 ### 6.3 Action 3 — Cancel the test order (`cancelByCloid`, action `11`) & confirm cleanup
 
 ```bash
+RESERVE=$(quote_reserve)
 CANCEL_TX=$(cast send "$ACCOUNT" "cancelLimitOrder(uint32,uint128,uint64)" \
   3 "$CLOID" 0 \
   --value "$RESERVE" \
@@ -429,6 +434,28 @@ curl -s -X POST "$HYPERCORE_API" -H "Content-Type: application/json" \
 # expected: []
 ```
 
+#### What if the order partially or completely fills?
+
+Although `priceBps = 9000` (10% below mark) normally rests without filling, thin testnet liquidity or a sharp price move can partially or fully fill the buy before you cancel it:
+
+- **Partial fill** (`working == true`, `state == 1`, `filledSz > 0`): `cancelLimitOrder` cancels only the remaining resting size; the filled portion stays open as a long BTC perp position.
+- **Complete fill** (`working == false`, `state == 2` `ORDER_STATE_FILLED`, `filledSz == origSz`): `openOrders` is already `[]` and `cancelLimitOrder` settles `STATUS_REJECTED` (nothing left to cancel); the full `0.0005 BTC` is now an open long position.
+
+To flatten any filled position, emit a **reduce-only** opposite-side IOC order (in production, `EL1Actions.limitOrder(3, false, limitPx1e8, filledSz1e8, true /* reduceOnly */, EL1Actions.TIF_IOC, 0)` priced slightly below mark; or in this example contract, `placeLimitOrderFromMark` with `isBuy = false`, `priceBps = 9500`, and `sz1e8` set to the filled size), then verify the position is closed (`szi == 0`) both onchain (`EL1Read.position2` at `0x0813`) and offchain:
+
+```bash
+# Onchain via EL1Read.position2 (0x0813): returns (szi, entryNtl, isolatedRawUsd) — first value == 0 means flat
+cast abi-decode "f()((int64,uint64,int64))" "$(
+  cast call 0x0000000000000000000000000000000000000813 \
+    "$(cast abi-encode "f(address,uint32)" "$ACCOUNT" 3)" \
+    --rpc-url "$ELYSIUM_RPC"
+)"
+
+# Offchain via HyperCore /info API (expected: [] when no open perp positions remain):
+curl -s -X POST "$HYPERCORE_API" -H "Content-Type: application/json" \
+  -d "{\"type\":\"clearinghouseState\",\"user\":\"$ACCOUNT\"}" | jq '.assetPositions'
+```
+
 ### 6.4 Production Callback & Reconciliation Safety Rules
 
 In your `IEL1WriteCallback` handlers ([examples/CoreLinkedProtocol.sol](../examples/CoreLinkedProtocol.sol), [examples/QuickstartTrader.sol](../examples/QuickstartTrader.sol), [test/helpers/FillStreamReceiver.sol](../test/helpers/FillStreamReceiver.sol)):
@@ -439,7 +466,37 @@ In your `IEL1WriteCallback` handlers ([examples/CoreLinkedProtocol.sol](../examp
 
 ---
 
-## 7. Reference Docs
+## 7. Installing into an Existing Foundry Project
+
+To use `elysium-lib` as a library dependency inside your own Foundry project:
+
+```bash
+forge install kinetiq-research/elysium-lib
+```
+
+Pinned submodules: `lib/forge-std` (`429be6ed`, `v1.18.0`), `lib/openzeppelin-contracts` (`56a3de2c`), `lib/openzeppelin-contracts-upgradeable` (`c9f48f0d`, `v5.6.0`), `lib/solady` (`017c8fcf`, `v0.1.27`).
+
+Add to your project's `remappings.txt` (required so Forge maps `elysium-lib/` to `src/` instead of the repo root):
+
+```txt
+elysium-lib/=lib/elysium-lib/src/
+```
+
+Add to `foundry.toml`:
+
+```toml
+[profile.default]
+solc = "0.8.28"
+evm_version = "cancun"
+optimizer = true
+optimizer_runs = 200
+```
+
+> **Contract size tip:** If a single contract combines `EL1Read`, `EL1Write`, `ElysiumCoreLinked`, `FillStreamLib`, and `VerdictLib`, enable `via_ir = true` or lower `optimizer_runs` to stay comfortably under the 24 KB EIP-170 runtime limit.
+
+---
+
+## 8. Reference Docs
 
 | Topic | Guide |
 |---|---|
