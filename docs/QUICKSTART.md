@@ -410,6 +410,28 @@ curl -s -X POST "$HYPERCORE_API" -H "Content-Type: application/json" \
 # expected: []
 ```
 
+#### What if the order partially or completely fills?
+
+Although `priceBps = 9000` (10% below mark) normally rests without filling, thin testnet liquidity or a sharp price move can partially or fully fill the buy before you cancel it:
+
+- **Partial fill** (`working == true`, `state == 1`, `filledSz > 0`): `cancelLimitOrder` cancels only the remaining resting size; the filled portion stays open as a long BTC perp position.
+- **Complete fill** (`working == false`, `state == 2` `ORDER_STATE_FILLED`, `filledSz == origSz`): `openOrders` is already `[]` and `cancelLimitOrder` settles `STATUS_REJECTED` (nothing left to cancel); the full `0.0005 BTC` is now an open long position.
+
+To flatten any filled position, emit a **reduce-only** opposite-side IOC order (in production, `EL1Actions.limitOrder(3, false, limitPx1e8, filledSz1e8, true /* reduceOnly */, EL1Actions.TIF_IOC, 0)` priced slightly below mark; or in this example contract, `placeLimitOrderFromMark` with `isBuy = false`, `priceBps = 9500`, and `sz1e8` set to the filled size), then verify the position is closed (`szi == 0`) both onchain (`EL1Read.position2` at `0x0813`) and offchain:
+
+```bash
+# Onchain via EL1Read.position2 (0x0813): returns (szi, entryNtl, isolatedRawUsd) — first value == 0 means flat
+cast abi-decode "f()((int64,uint64,int64))" "$(
+  cast call 0x0000000000000000000000000000000000000813 \
+    "$(cast abi-encode "f(address,uint32)" "$ACCOUNT" 3)" \
+    --rpc-url "$ELYSIUM_RPC"
+)"
+
+# Offchain via HyperCore /info API (expected: [] when no open perp positions remain):
+curl -s -X POST "$HYPERCORE_API" -H "Content-Type: application/json" \
+  -d "{\"type\":\"clearinghouseState\",\"user\":\"$ACCOUNT\"}" | jq '.assetPositions'
+```
+
 ### 6.4 Production Callback & Reconciliation Safety Rules
 
 In your `IEL1WriteCallback` handlers ([examples/CoreLinkedProtocol.sol](../examples/CoreLinkedProtocol.sol), [examples/QuickstartTrader.sol](../examples/QuickstartTrader.sol), [test/helpers/FillStreamReceiver.sol](../test/helpers/FillStreamReceiver.sol)):
