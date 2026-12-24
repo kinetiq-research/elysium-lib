@@ -77,14 +77,11 @@ Typed readers (`markPx`, `l2Book`, `openOrders`, `ElysiumTokenLib.markPx1e8`, et
 - build the access list manually (target the precompile address with key `abi.encode(input)` for 32-byte inputs, and chunked keys at `0x0000000000000000000000000000000000000E16` for other lengths);
 - send with an explicit gas limit instead of `eth_estimateGas`, leaving headroom for `readCost` and the 63/64 guard.
 
-## Gas Capping & Starvation Protection
+## Gas & Safety
 
-`EL1Read` handles precompile gas safety automatically so you don't have to hardcode gas limits:
+`EL1Read` caps precompile gas automatically by querying `0xE15.readCost(at, inputLen, maxOutput)` before every `staticcall` (so a HyperCore-reverted read cannot burn all remaining gas, and immutable contracts stay compatible if read gas changes) and checks EIP-150's 63/64 rule before calling (reverting `ReadFailed` on low gas so an attacker cannot starve a `try*` reader into returning `ok == false`).
 
-- **Live gas capping:** A HyperCore-reverted read consumes all gas forwarded to it. Every `EL1Read` call queries `0xE15.readCost(at, inputLen, maxOutput)` first (default formula: `1_000 + 33 * (inputBytes + max(32, outputBytes))`) so immutable contracts keep working if read gas changes. Unavailable (`EL1ReadUnavailable`) or value-bearing (`EL1ReadNoValue`) calls charge only the 32-byte answer price and refund the rest.
-- **Gas-starvation defense:** Before `staticcall`, `tryRead` checks EIP-150's 63/64 rule (`gasleft() >= 3_000 && ((gasleft() - 3_000) * 63) / 64 >= gasLimit`) and reverts `ReadFailed` if gas is starved — preventing an attacker from forcing a `try*` reader to return `ok == false`.
-- **Large-output reads need ~555k gas:** `tokenInfo` (`0x80C`), `tokenSupply` (`0x80D`), and `delegations` (`0x804`) quote `MAX_OUTPUT = 16_384` (`542,728` gas at default pricing). Any function that reads them — including `ElysiumTokenLib.{evmToCoreWei,coreWeiToEvm,szToCoreWei,coreWeiToSz,spotPx1e8}` — needs ~555k gas remaining to pass the 63/64 guard.
-- **Reply validation:** Fixed-size and array/order readers validate exact byte lengths and canonical ABI framing, reverting `MalformedReply(at, length)` on truncated, padded, or malformed responses.
+- **Large-output reads need ~555k gas remaining:** `tokenInfo` (`0x80C`), `tokenSupply` (`0x80D`), and `delegations` (`0x804`) quote `MAX_OUTPUT = 16_384` (`542,728` gas at default pricing). Any call that reads them — including `ElysiumTokenLib.{evmToCoreWei,coreWeiToEvm,szToCoreWei,coreWeiToSz,spotPx1e8}` — needs ~555k gas remaining to pass the 63/64 guard, even though actual gas consumed is much smaller.
 
 ## Integer Scales & Asset IDs
 
