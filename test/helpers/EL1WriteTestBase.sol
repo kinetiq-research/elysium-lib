@@ -295,6 +295,9 @@ contract MockEL1Write is IEL1Write {
         (uint24 actionId, uint256 batchCount) = _validateAction(action);
         (uint256 reserveAmount, uint8 modElements) = _validateAndPriceOptions(action, options, actionId, batchCount);
 
+        // Enforce link and submitter in force before charging callback escrow (matches Nitro precompile).
+        _signer(msg.sender);
+
         if (reserveAmount > 0) {
             uint256 have = _callbackBalances[msg.sender];
             if (have < reserveAmount) revert CallbackEscrowInsufficient(have, reserveAmount);
@@ -638,12 +641,22 @@ contract MockEL1Write is IEL1Write {
         }
     }
 
+    function _signer(
+        address account
+    ) private view returns (uint256 link, bytes32 submitter) {
+        link = EL1Write.REGISTRY.linkOf(account);
+        if (address(uint160(link)) == address(0)) revert LinkNotSet(account);
+        submitter = submitterInForce(account);
+        if (submitter == bytes32(0)) revert SubmitterNotSet(account);
+    }
+
     function _emitOneMemory(
         address account,
         bytes memory action,
         uint256 flags
     ) private returns (bytes32 intentId, bytes memory payload) {
         (uint24 actionId,) = _validateAction(action);
+        (uint256 link, bytes32 submitter) = _signer(account);
 
         bytes32 digest = keccak256(action);
         bytes32 txHash = _txHash();
@@ -651,17 +664,7 @@ contract MockEL1Write is IEL1Write {
         intentId = deriveIntentId(block.chainid, address(this), account, txHash, digest, occ);
 
         payload = _copyAndFillCloid(action, actionId, intentId);
-        emit Intent(
-            account,
-            intentId,
-            EL1Write.REGISTRY.linkOf(account),
-            flags,
-            submitterInForce(account),
-            txHash,
-            tx.origin,
-            0,
-            payload
-        );
+        emit Intent(account, intentId, link, flags, submitter, txHash, tx.origin, 0, payload);
     }
 
     function _copyAndFillCloid(
@@ -769,6 +772,7 @@ abstract contract EL1WriteTestBase is Test {
     MockEL1Write internal constant MOCK_CANONICAL = MockEL1Write(EL1Write.CANONICAL_ADDRESS);
     MockEL1Write internal constant MOCK_ATTESTED = MockEL1Write(EL1Write.ATTESTED_ADDRESS);
     MockEL1WriteRegistry internal constant MOCK_REGISTRY = MockEL1WriteRegistry(EL1Write.REGISTRY_ADDRESS);
+    bytes32 internal constant DEFAULT_OPERATOR_SUBMITTER = keccak256("elysium-mock-submitter");
 
     function setUp() public virtual {
         if (block.chainid != 31337) return;
@@ -777,6 +781,8 @@ abstract contract EL1WriteTestBase is Test {
         vm.etch(EL1Write.CANONICAL_ADDRESS, address(laneImpl).code);
         vm.etch(EL1Write.ATTESTED_ADDRESS, address(laneImpl).code);
         vm.etch(EL1Write.REGISTRY_ADDRESS, address(regImpl).code);
+        MOCK_CANONICAL.setOperatorSubmitter(DEFAULT_OPERATOR_SUBMITTER);
+        MOCK_ATTESTED.setOperatorSubmitter(DEFAULT_OPERATOR_SUBMITTER);
     }
 
     function _sign(uint256 pk, bytes32 digest) private pure returns (bytes memory) {
