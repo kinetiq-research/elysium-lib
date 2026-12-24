@@ -26,7 +26,8 @@ import {VerdictLib} from "./VerdictLib.sol";
 /// - R3: per intent, a bitmask of the elements that never rested, and per `(modify, place)` the
 ///   place elements whose modify element never rested. Reports on them are ignored.
 /// - R4: `FINAL` sets {Rung.headFilled}; `TERMINAL` ends the stream and, when its `placedBy` is not
-///   the latest modify the receiver emitted for that element, sets {Rung.needsReconcile}.
+///   the latest modify the receiver emitted for that element, sets {Rung.needsReconcile}; `STOPPED`
+///   ends the stream without confirming the order closed and unconditionally sets {Rung.needsReconcile}.
 ///   {Rung.lastReportAt} feeds the receiver's own timeout.
 ///
 /// @dev **Fills are never held and never taken back.** A report is applied when it arrives,
@@ -56,7 +57,7 @@ library FillStreamLib {
     /// `FillIgnored.reason`: the report's `placedBy` is a modify whose element for this rung
     /// settled as never resting (R3).
     uint8 internal constant IGNORED_MODIFY_NEVER_RESTED = 2;
-    /// `FillIgnored.reason`: the element's stream already ended with `TERMINAL` (R4).
+    /// `FillIgnored.reason`: the element's stream already ended (`TERMINAL` or `STOPPED`) (R4).
     uint8 internal constant IGNORED_AFTER_TERMINAL = 3;
 
     /// One bit per element a report can name (`VerdictLib.MAX_BATCH_ELEMENTS`).
@@ -95,10 +96,11 @@ library FillStreamLib {
         uint40 lastReportAt;
         /// R4: the latest report says the head order filled fully. Cleared by {expectModify}.
         bool headFilled;
-        /// R4: a `TERMINAL` was applied; later reports are ignored.
+        /// R4: a `TERMINAL` or `STOPPED` report was applied; later reports are ignored.
         bool terminal;
-        /// R4: the `TERMINAL` named a `placedBy` that is not the latest modify emitted for this
-        /// element. Reconcile by cloid, then {clearReconcile}.
+        /// R4: the stream requires cloid reconciliation — either a `TERMINAL` named a stale
+        /// `placedBy`, or a `STOPPED` report ended watching without confirming the order closed.
+        /// Reconcile via `EL1Read`, then call {clearReconcile}.
         bool needsReconcile;
     }
 
@@ -125,6 +127,7 @@ library FillStreamLib {
     );
     event FillIgnored(bytes32 indexed intentId, uint8 element, uint16 seq, uint8 reason);
     event StreamUnlinkedOnTerminal(bytes32 indexed intentId, uint8 element, bytes32 placedBy, bytes32 expectedHead);
+    event StreamStopped(bytes32 indexed intentId, uint8 element, bytes32 placedBy);
 
     error AlreadySettled(bytes32 intentId);
     error FillAlreadySeen(bytes32 intentId, uint16 seq);
@@ -332,7 +335,7 @@ library FillStreamLib {
         if (v.cumSz > r.position) r.position = v.cumSz;
         if (v.cumQuote > r.cumQuote) r.cumQuote = v.cumQuote;
         r.lastReportAt = uint40(block.timestamp);
-        if (v.flags & (VerdictLib.FILL_FINAL | VerdictLib.FILL_TERMINAL) != 0) {
+        if (v.flags & (VerdictLib.FILL_FINAL | VerdictLib.FILL_TERMINAL | VerdictLib.FILL_STOPPED) != 0) {
             _applyR4Flags(s, intentId, e, v.flags, v.placedBy, r);
         }
         rSlot.position = r.position;
@@ -427,6 +430,11 @@ library FillStreamLib {
     ) private {
         bytes32 head = headOf(s, intentId, e);
         if (flags & VerdictLib.FILL_FINAL != 0 && placedBy == head) r.headFilled = true;
+        if (flags & VerdictLib.FILL_STOPPED != 0) {
+            r.terminal = true;
+            r.needsReconcile = true;
+            emit StreamStopped(intentId, e, placedBy);
+        }
         if (flags & VerdictLib.FILL_TERMINAL != 0) {
             r.terminal = true;
             if (placedBy != head) {

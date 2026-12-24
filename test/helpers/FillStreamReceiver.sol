@@ -106,7 +106,7 @@ contract FillStreamReceiver {
         _intentAgents[modifyId] = agent;
     }
 
-    /// @notice After reconciling an unlinked `TERMINAL` by cloid.
+    /// @notice After reconciling an unlinked `TERMINAL` or a `STOPPED` fill report by cloid.
     function clearReconcile(bytes32 placeId, uint8 element) external onlyOwner {
         FillStreamLib.defaultStore().clearReconcile(placeId, element);
     }
