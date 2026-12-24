@@ -34,8 +34,8 @@ import {CoreLinkedProtocol} from "./CoreLinkedProtocol.sol";
 ///           - `FACTORY`               Factory address `F` (default: `TESTNET_FACTORY`)
 ///           - `OWNER`                 Protocol / `CoreAccount` owner address (default: deployer EOA)
 ///           - `CORE_EPOCH`            Enclave shard key epoch (default: `0`)
-///           - `SHARD_PARENT_X`        `bytes32` x-coordinate of the compressed secp256k1 parent pubkey for the account's shard
-///           - `SHARD_PARENT_Y_ODD`    `bool` parity of the parent pubkey (`true` for `0x03`, `false` for `0x02`)
+///           - `SHARD_PARENT_X`        `bytes32` x-coordinate of the compressed secp256k1 parent pubkey for the account's shard (see `docs/shards/testnet-99801.json`)
+///           - `SHARD_PARENT_Y_ODD`    `bool` parity of the parent pubkey (`true` for `0x03`, `false` for `0x02`; see `docs/shards/testnet-99801.json`)
 ///           - `OWNER_ACTIONS_ENABLED` `bool` guarded-launch flag (`true` = full owner ops, `false` = non-custodial ops; default: `false`)
 ///           - `ELYSIUM_ACCOUNT`       (Path 2 only) Existing Elysium contract address
 ///           - `CORE_ACCOUNT`          (Path 2 `linkExistingElysium` only) Deployed HyperEVM `CoreAccount` address
