@@ -44,7 +44,7 @@ This walkthrough takes you end-to-end on **Elysium Testnet (`99801`) + HyperEVM 
       cast send 0x11178Df40CBf87a4343f4B3F8B09B366ceFA8Ec0 "depositEth()" \
         --value 0.1ether --rpc-url https://rpc.hyperliquid-testnet.xyz/evm --private-key "$PRIVATE_KEY"
       ```
-  - **`>= 15 USDC` on HyperCore Testnet** (held by any already-activated HyperCore account) to activate your predicted `CoreAccount` address (1 USDC one-time fee) and fund margin above HyperCore's `$10` minimum perp order notional.
+  - **`20 testnet USDC` on HyperCore Testnet** (held by any already-activated HyperCore account) to activate your predicted `CoreAccount` address (1 USDC one-time activation fee, leaving ~19 USDC) and fund the `15 USDC` Perp transfer in [§5.2](#52-action-1--move-usdc-from-spot--perp-usdclasstransfer-action-7) above HyperCore's `$10` minimum perp order notional.
 
 ---
 
@@ -157,7 +157,7 @@ echo "Shard $SHARD: parentX=$SHARD_PARENT_X parentYOdd=$SHARD_PARENT_Y_ODD"
 
 HyperCore assigns every address one exclusive role (`user | agent | vault | subAccount | missing`). Activate `ACCOUNT` as a HyperCore `user` **before** broadcasting any deployment transaction so nobody can squat `ACCOUNT` as an API wallet.
 
-Send **`>= 15 USDC`** on HyperCore Testnet to `ACCOUNT` (1 USDC pays the one-time activation fee; the remaining USDC funds your first perp order in [§5](#5-execute-hypercore-actions-via-el1write)):
+Send **`20 testnet USDC`** on HyperCore Testnet to `ACCOUNT` (1 USDC pays the one-time activation fee, leaving ~19 USDC to cover the `15 USDC` Perp transfer in [§5.2](#52-action-1--move-usdc-from-spot--perp-usdclasstransfer-action-7)):
 - **Option A (UI):** Open `https://app.hyperliquid-testnet.xyz` → **Portfolio** → **Send** (HyperCore Spot USDC) → send `20 USDC` to `$ACCOUNT`.
 - **Option B (CLI via HyperEVM `CoreWriter`, if your `PRIVATE_KEY` EOA already holds HyperCore Spot USDC):**
   ```bash
