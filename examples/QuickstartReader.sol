@@ -36,11 +36,13 @@ contract QuickstartReader {
     }
 
     /// @notice Best-effort mid price from `bbo`, falling back to `oraclePx` if `bbo` is unavailable in this block.
+    /// @dev Converts `perp` index to unified `asset` via `ElysiumTokenLib.perpAsset` for `tryBbo` (required for HIP-3
+    ///      perps, where raw indices `10_000..99_999` would otherwise collide with spot asset IDs).
     function midOrOraclePx(
         uint32 perp
     ) external view returns (uint64 px, bool fromBbo) {
         EL1Read.requireLive(MAX_CORE_AGE_MS);
-        (bool ok, EL1Read.Bbo memory b) = EL1Read.tryBbo(perp);
+        (bool ok, EL1Read.Bbo memory b) = EL1Read.tryBbo(ElysiumTokenLib.perpAsset(perp));
         if (ok && b.bid > 0 && b.ask > 0) {
             return (uint64((uint256(b.bid) + uint256(b.ask)) / 2), true);
         }

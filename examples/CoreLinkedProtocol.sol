@@ -114,6 +114,7 @@ contract CoreLinkedProtocol is ElysiumCoreLinked, IEL1WriteVerdictReceiver {
     }
 
     /// @notice Emits a GTC limit order with a sealed `onVerdict` callback using the synced `CoreAccount` agent.
+    /// @dev Converts `perp` index to unified `asset` via `ElysiumTokenLib.perpAsset(perp)` (required for HIP-3 perps).
     function placeLimitOrder(
         uint32 perp,
         bool isBuy,
@@ -121,7 +122,8 @@ contract CoreLinkedProtocol is ElysiumCoreLinked, IEL1WriteVerdictReceiver {
         uint64 sz1e8,
         uint64 callbackGasPrice
     ) external payable onlyOwner returns (bytes32 intentId, uint128 cloid, uint256 totalReserve) {
-        bytes memory action = EL1Actions.limitOrder(perp, isBuy, limitPx1e8, sz1e8, false, EL1Actions.TIF_GTC, 0);
+        uint32 asset = ElysiumTokenLib.perpAsset(perp);
+        bytes memory action = EL1Actions.limitOrder(asset, isBuy, limitPx1e8, sz1e8, false, EL1Actions.TIF_GTC, 0);
         (intentId, totalReserve) = _emitWithVerdict(action, callbackGasPrice);
         cloid = EL1Write.cloidFor(intentId);
 
@@ -129,10 +131,12 @@ contract CoreLinkedProtocol is ElysiumCoreLinked, IEL1WriteVerdictReceiver {
     }
 
     /// @notice Atomically reads live HyperCore `markPx` via `EL1Read` (`requireLive` + `ElysiumTokenLib.markPx1e8`),
-    ///         scales by `priceBps` (e.g. `9_000` = 10% below mark for a resting buy), floors to `tickPx1e8` (e.g.
-    ///         `100e8` = $100 ticks), and emits a GTC limit order with a sealed `onVerdict` callback.
+    ///         scales by `priceBps` (e.g. `9_000` = 10% below mark for a resting buy), optionally floors to `tickPx1e8`
+    ///         (e.g. `100e8` = $100 ticks), rounds to a valid HyperCore tick via `ElysiumTokenLib.roundPxToTick1e8`,
+    ///         and emits a GTC limit order with a sealed `onVerdict` callback.
     /// @dev Reads `0x0806` (`markPx`) and `0x080A` (`perpAssetInfo`) onchain — transactions calling this function MUST
-    ///      attach a Pure EIP-2930 access list (`cast send ... --access-list` or `eth_createAccessList`).
+    ///      attach a Pure EIP-2930 access list (`cast send ... --access-list` or `eth_createAccessList`). Converts
+    ///      `perp` index to unified `asset` via `ElysiumTokenLib.perpAsset(perp)` so HIP-3 perps never hit spot books.
     function placeLimitOrderFromMark(
         uint32 perp,
         bool isBuy,
@@ -142,12 +146,11 @@ contract CoreLinkedProtocol is ElysiumCoreLinked, IEL1WriteVerdictReceiver {
         uint64 callbackGasPrice
     ) external payable onlyOwner returns (bytes32 intentId, uint128 cloid, uint64 limitPx1e8, uint256 totalReserve) {
         EL1Read.requireLive(2_000);
-        uint64 markPx1e8 = ElysiumTokenLib.markPx1e8(perp);
-        uint256 rawPx = (uint256(markPx1e8) * uint256(priceBps)) / 10_000;
-        limitPx1e8 = uint64(tickPx1e8 > 0 ? (rawPx / tickPx1e8) * tickPx1e8 : rawPx);
-        require(limitPx1e8 > 0, "CoreLinkedProtocol: zero limitPx");
+        limitPx1e8 = _computeMarkLimitPx(perp, isBuy, priceBps, tickPx1e8);
 
-        bytes memory action = EL1Actions.limitOrder(perp, isBuy, limitPx1e8, sz1e8, false, EL1Actions.TIF_GTC, 0);
+        bytes memory action = EL1Actions.limitOrder(
+            ElysiumTokenLib.perpAsset(perp), isBuy, limitPx1e8, sz1e8, false, EL1Actions.TIF_GTC, 0
+        );
         (intentId, totalReserve) = _emitWithVerdict(action, callbackGasPrice);
         cloid = EL1Write.cloidFor(intentId);
 
@@ -160,7 +163,8 @@ contract CoreLinkedProtocol is ElysiumCoreLinked, IEL1WriteVerdictReceiver {
         uint128 cloid,
         uint64 callbackGasPrice
     ) external payable onlyOwner returns (bytes32 intentId, uint256 totalReserve) {
-        bytes memory action = EL1Actions.cancelByCloid(perp, cloid);
+        uint32 asset = ElysiumTokenLib.perpAsset(perp);
+        bytes memory action = EL1Actions.cancelByCloid(asset, cloid);
         (intentId, totalReserve) = _emitWithVerdict(action, callbackGasPrice);
         emit ActionEmitted(intentId, EL1Actions.CANCEL_BY_CLOID, totalReserve);
     }
@@ -206,10 +210,24 @@ contract CoreLinkedProtocol is ElysiumCoreLinked, IEL1WriteVerdictReceiver {
         uint128 cloid
     ) external view returns (bool working, EL1Read.Order memory order, uint64 coreHeight, uint64 completeSinceMs) {
         EL1Read.requireLive(5_000);
-        return EL1Read.orderByCloid(coreAccount(), perp, cloid);
+        return EL1Read.orderByCloid(coreAccount(), ElysiumTokenLib.perpAsset(perp), cloid);
     }
 
     // --------------------------------------------------------- internals
+
+    function _computeMarkLimitPx(
+        uint32 perp,
+        bool isBuy,
+        uint16 priceBps,
+        uint64 tickPx1e8
+    ) private view returns (uint64 limitPx1e8) {
+        uint8 szDecimals = EL1Read.perpAssetInfo(perp).szDecimals;
+        uint256 rawPx = (uint256(ElysiumTokenLib.markPx1e8(perp)) * uint256(priceBps)) / 10_000;
+        uint256 scaledPx = tickPx1e8 > 0 ? (rawPx / tickPx1e8) * tickPx1e8 : rawPx;
+        require(scaledPx <= type(uint64).max, "CoreLinkedProtocol: limitPx overflow");
+        limitPx1e8 = ElysiumTokenLib.roundPxToTick1e8(uint64(scaledPx), szDecimals, false, !isBuy);
+        require(limitPx1e8 > 0, "CoreLinkedProtocol: zero limitPx");
+    }
 
     function _buildVerdictOpts(
         bytes memory action,

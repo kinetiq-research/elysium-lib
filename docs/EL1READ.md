@@ -23,7 +23,7 @@ import {ElysiumTokenLib} from "elysium-lib/libraries/ElysiumTokenLib.sol";
 
 function quote(uint32 perp) external view returns (uint64 px1e8) {
     EL1Read.requireLive(2_000);              // revert if HyperCore is halted or > 2s stale
-    px1e8 = ElysiumTokenLib.markPx1e8(perp); // scaled to 1e8 for EL1Actions.limitOrder
+    px1e8 = ElysiumTokenLib.markPx1e8(perp); // raw 1e8 mark price; round via roundPxToTick1e8 before limitOrder
 }
 ```
 
@@ -103,8 +103,8 @@ HyperCore uses **two distinct numbering spaces** — for example, `10001` means 
 
 | Field | Scale | Helper in `ElysiumTokenLib` |
 |---|---|---|
-| Perp prices (`markPx`, `oraclePx`, `Level.px`, `Order.limitPx`) | `10^(6 - szDecimals)` (also reported as `l2BookInfo().pxDecimals`) | `markPx1e8`, `oraclePx1e8` (lifts to `1e8` for `EL1Actions`) |
-| Spot & outcome prices (`spotPx`, `Level.px`) | `10^(8 - baseSzDecimals)` (`10^8` for outcomes, where `szDecimals = 0`) | `spotPx1e8` (lifts to `1e8` for `EL1Actions`) |
+| Perp prices (`markPx`, `oraclePx`, `Level.px`, `Order.limitPx`) | `10^(6 - szDecimals)` (also reported as `l2BookInfo().pxDecimals`) | `markPx1e8`, `oraclePx1e8` (lifts to raw `1e8`; pass through `roundPxToTick1e8` before `EL1Actions.limitOrder` / `modifyOrder`) |
+| Spot & outcome prices (`spotPx`, `Level.px`) | `10^(8 - baseSzDecimals)` (`10^8` for outcomes, where `szDecimals = 0`) | `spotPx1e8` (lifts to raw `1e8`; pass through `roundPxToTick1e8` before `EL1Actions.limitOrder` / `modifyOrder`) |
 | Order & book sizes (`sz`, `origSz`, `filledSz`) | `10^szDecimals` (`l2BookInfo().szDecimals`) | `szToCoreWei`, `coreWeiToSz` |
 | Perp & HIP-3 fill money (`closedPnl`, `fee`, `builderFee`, `deployerFee`) | USD at `1e6` (`fee` includes `builderFee`; negative = rebate) | `PERP_USD_DECIMALS = 6`, `fillFeeDecimals`, `fillPnlDecimals` |
 | Spot & outcome fill money | Relevant token's `weiDecimals` (`10^5` for outcomes) | `fillFeeDecimals`, `fillPnlDecimals`, `fillEndPosition` |

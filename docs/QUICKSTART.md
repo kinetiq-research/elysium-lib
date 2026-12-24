@@ -330,9 +330,9 @@ curl -s -X POST "$HYPERCORE_API" -H "Content-Type: application/json" \
 
 Before emitting a perp order, keep HyperCore's order rules in mind (violations return `STATUS_REJECTED` from HyperCore):
 - **Minimum notional:** `$10` (for non-reduce-only orders).
-- **Price precision:** At most **5 significant figures** and `6 - szDecimals` decimal places (for Testnet BTC `perp = 3`, `szDecimals = 5`, so `$100` ticks are always valid).
+- **Price precision:** At most **5 significant figures** (integers exempt) and `6 - szDecimals` decimal places for perps (`8 - szDecimals` for spot). Raw `EL1Read.markPx` / `ElysiumTokenLib.markPx1e8` values can exceed 5 significant figures (e.g. `$47,171.5`); always pass order prices through `ElysiumTokenLib.roundPxToTick1e8(px1e8, szDecimals, isSpot, roundUp)` before `EL1Actions.limitOrder` / `modifyOrder` (`CoreLinkedProtocol.placeLimitOrderFromMark` does this automatically).
 - **Size precision:** Rounded to `szDecimals` (`1e8` fixed-point for `EL1Actions.limitOrder`).
-- **Testnet asset index:** BTC is perp **`3`** on Testnet (`0` is SOL).
+- **Asset ID vs. perp index:** Main-dex perps use the same ID in both spaces (Testnet BTC is **`3`**, SOL is `0`), but **HIP-3 perps** (`perp >= 10_000`) use `100_000 + perp` as their unified asset ID — always convert via `ElysiumTokenLib.perpAsset(perp)` before calling `EL1Actions.limitOrder`, `cancelByCloid`, `EL1Read.bbo`, or `EL1Read.orderByCloid` (passing a raw HIP-3 perp index collides with spot markets `10_000..99_999`).
 
 `CoreLinkedProtocol.placeLimitOrderFromMark` combines **`EL1Read` and `EL1Write` in one atomic transaction**: it checks `EL1Read.requireLive(2_000)`, reads Testnet BTC `markPx` + `perpAssetInfo` via `ElysiumTokenLib.markPx1e8(3)`, sets a resting buy at **90% of live mark** (`priceBps = 9000`, floored to `$100` ticks = `10000000000` in `1e8`) for `0.0005 BTC` (`50000` in `1e8`, ~$20–$25 notional), and emits the GTC limit order.
 
