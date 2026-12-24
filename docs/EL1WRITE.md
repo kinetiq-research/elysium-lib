@@ -2,13 +2,13 @@
 
 ## Precompiles & Storage Scope
 
-Elysium exposes **three** `EL1Write` precompiles (none is HyperEVM's `0x3333...3333`):
+Elysium exposes **three** `EL1Write` precompiles (none is HyperEVM's `0x3333333333333333333333333333333333333333`):
 
 | Precompile | Constant | Address | Role |
 |---|---|---|---|
-| Canonical lane | `EL1Write.CANONICAL` | `0x0000...3333` | Sequencer-feed proof lane |
-| Attested lane | `EL1Write.ATTESTED` | `0x0000...3334` | DVN-attested proof lane |
-| Shared registry | `EL1Write.REGISTRY` | `0x0000...3335` | Shared account links, callback cost quotes, pricing params, `lanes()` / `isLane()` |
+| Canonical lane | `EL1Write.CANONICAL` | `0x0000000000000000000000000000000000003333` | Sequencer-feed proof lane |
+| Attested lane | `EL1Write.ATTESTED` | `0x0000000000000000000000000000000000003334` | DVN-attested proof lane |
+| Shared registry | `EL1Write.REGISTRY` | `0x0000000000000000000000000000000000003335` | Shared account links, callback cost quotes, pricing params, `lanes()` / `isLane()` |
 
 - **Shared on `0x3335` (`REGISTRY`):** HyperCore account links (`EL1Write.setLink`, `advanceHighestR`, `linkOf`, `coreAccountOf`), callback pricing parameters, and `callbackCost` / `callbackCostOf` / `fillCallbackCost`.
 - **Per-lane on `0x3333` / `0x3334`:** submitter leases (`declareSubmitter` / `followOperator`), callback escrow (`fundCallbacks`, `withdrawCallbacks`, `callbackBalanceOf`, `callbackRefundableOf`), `intentId` derivation (`elysium-intent-id/v1`), and `Intent` emission logs.
