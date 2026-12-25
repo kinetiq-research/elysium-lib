@@ -237,7 +237,8 @@ Use this path for **new** Elysium contracts. Deploying with the same `deployer` 
 
 2. **Activate `A` on HyperCore BEFORE deploying (mandatory anti-squat step):**
    - HyperCore gives every address one exclusive role (`User | Agent | Vault | SubAccount | Missing`), and `approveAgent` needs only the master's signature. If `A` is broadcast onchain while still `Missing`, an outsider can approve `A` as an API wallet of their own HyperCore account — permanently blocking `A` from becoming a HyperCore `User` and bricking the fixed-address pair.
-   - Before broadcasting any deployment transaction that reveals `A`, send at least the one-time activation fee (1 quote token, e.g., 1 USDC; see [Hyperliquid: activation gas fee](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/activation-gas-fee)) from an already activated HyperCore account to `A` on HyperCore, and verify `userRole(A) == "user"` (an activated `User` can never be approved as an agent). Do not rely on `bridgeToCore` with HYPE to activate a new account.
+   - Before broadcasting any deployment transaction that reveals `A`, send any small amount (e.g., 0.1 USDC) from an already activated HyperCore account to `A` on HyperCore, and verify `userRole(A) == "user"` (an activated `User` can never be approved as an agent). The first transfer to a new account costs the **sender** a one-time fee of 1 quote token (e.g., 1 USDC) on top of the amount sent; `A` receives the full amount (see [Hyperliquid: activation gas fee](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/activation-gas-fee)).
+   - Do not rely on bridging HYPE from HyperEVM (`bridgeToCore`) to activate a new account. The fee is then taken from the bridged HYPE, and if the amount doesn't cover it, the HyperEVM transaction still succeeds but the account stays `missing` and its HYPE balance doesn't appear until a later deposit covers the fee.
    - If an already-published `A` was squatted as someone else's agent, do not fund it — pick a fresh `USER_SALT`, predict the new `A`, and activate it before deploying.
 
 3. **Deploy your Elysium contract at `A`** via `ElysiumAccountFactory.deployElysium(userSalt, creationCode)`:
@@ -286,7 +287,7 @@ Use this path when your Elysium contract (`ELYSIUM_ACCOUNT`) is **already deploy
    Look up `parentX` and `parentYOdd` for the printed shard (`0..31`) in [config/shards/testnet-99801.json](../config/shards/testnet-99801.json).
 
 3. **Activate the predicted `CoreAccount` address on HyperCore BEFORE deploying:**
-   Send at least 1 quote token (e.g., 1 USDC) from an activated HyperCore account to the predicted `CoreAccount` address and confirm `userRole == "user"` before broadcasting Step 4 (same anti-squat rule as Path 1 Step 2).
+   Send any small amount (e.g., 0.1 USDC) from an activated HyperCore account to the predicted `CoreAccount` address (the sender also pays the one-time 1 USDC activation fee on top) and confirm `userRole == "user"` before broadcasting Step 4 (same anti-squat rule as Path 1 Step 2).
 
 4. **Deploy the `CoreAccount` on HyperEVM:**
    ```bash

@@ -37,6 +37,8 @@ library EL1Write {
     /// @notice Self-declares the calling contract's HyperCore account link (`epoch << 192 | highestR << 160 | core`).
     /// @dev Stored on `REGISTRY` (`0x3335`) and shared across `0x3333` and `0x3334`. `highestR` cannot decrease,
     ///      changing `core` requires strictly increasing `highestR`, and `epoch` fits in `uint32` (224-bit link word).
+    ///      Does NOT check that `core` is activated on HyperCore or that its enclave agent is approved. Until both are
+    ///      done, intents still emit successfully but never reach HyperCore (see `docs/EL1WRITE.md`, Account Setup).
     function setLink(uint32 epoch, uint32 highestR, address core) internal {
         REGISTRY.setLink(encodeLink(epoch, highestR, core));
     }
