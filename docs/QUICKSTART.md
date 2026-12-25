@@ -44,7 +44,7 @@ This walkthrough takes you end-to-end on **Elysium Testnet (`99801`) + HyperEVM 
       cast send 0x11178Df40CBf87a4343f4B3F8B09B366ceFA8Ec0 "depositEth()" \
         --value 0.1ether --rpc-url https://rpc.hyperliquid-testnet.xyz/evm --private-key "$PRIVATE_KEY"
       ```
-  - **`20 testnet USDC` on HyperCore Testnet** (held by any already-activated HyperCore account) to activate your predicted `CoreAccount` address (1 USDC one-time activation fee, leaving ~19 USDC) and fund the `15 USDC` Perp transfer in [§5.2](#52-action-1--move-usdc-from-spot--perp-usdclasstransfer-action-7) above HyperCore's `$10` minimum perp order notional.
+  - **`21 testnet USDC` on HyperCore Testnet** (held by any already-activated HyperCore account) to send `20 USDC` to your predicted `CoreAccount` address, plus the `1 USDC` one-time activation fee HyperCore charges the **sender** on top. The `20 USDC` activates the account and funds the `15 USDC` Perp transfer in [§5.2](#52-action-1--move-usdc-from-spot--perp-usdclasstransfer-action-7) above HyperCore's `$10` minimum perp order notional.
 
 ---
 
@@ -156,7 +156,7 @@ echo "Shard $SHARD: parentX=$SHARD_PARENT_X parentYOdd=$SHARD_PARENT_Y_ODD"
 
 HyperCore assigns every address one exclusive role (`user | agent | vault | subAccount | missing`). Activate `ACCOUNT` as a HyperCore `user` **before** broadcasting any deployment transaction so nobody can squat `ACCOUNT` as an API wallet.
 
-Send **`20 testnet USDC`** on HyperCore Testnet to `ACCOUNT` (1 USDC pays the one-time activation fee, leaving ~19 USDC to cover the `15 USDC` Perp transfer in [§5.2](#52-action-1--move-usdc-from-spot--perp-usdclasstransfer-action-7)):
+Send **`20 testnet USDC`** on HyperCore Testnet to `ACCOUNT` to activate it and cover the `15 USDC` Perp transfer in [§5.2](#52-action-1--move-usdc-from-spot--perp-usdclasstransfer-action-7). The one-time `1 USDC` activation fee is charged to the **sender** on top, so `ACCOUNT` receives the full `20 USDC` and the sender needs at least `21 USDC` (otherwise HyperCore rejects the transfer):
 - **Option A (UI):** Open `https://app.hyperliquid-testnet.xyz` → **Portfolio** → **Send** (HyperCore Spot USDC) → send `20 USDC` to `$ACCOUNT`.
 - **Option B (CLI via HyperEVM `CoreWriter`, if your `PRIVATE_KEY` EOA already holds HyperCore Spot USDC):**
   ```bash
@@ -462,7 +462,7 @@ In your `IEL1WriteCallback` handlers ([examples/CoreLinkedProtocol.sol](../examp
 
 1. **Authenticate by signature against the emit-time agent (never `msg.sender`):** Call `VerdictLib.requireSignedBy(_activeIntentAgent(intentId), ...)` for verdicts; for fills, decode `f = VerdictLib.decodeFill(fill)` first and verify against **`_activeIntentAgent(f.placedBy)`**. Fill-report fields (`px`, `sz`, `cumSz`, `cumQuote`, `FILL_CROSSED`, `FILL_TERMINAL`) are **host-witnessed** within enclave bounds — never pay out proceeds on fill-report totals alone; cross-check via `EL1Read` ([docs/FILL_STREAMS.md](FILL_STREAMS.md#trust-boundary-host-witnessed-fill-fields)).
 2. **Check gas before settling:** Call `VerdictLib.requireGas(VerdictLib.forwardable(REACTION_GAS, OVERHEAD))` before `FillStreamLib.notePlace` / `settle` / `applyFill` so a low-gas relayer cannot starve your post-settle reaction.
-3. **Reconcile before retrying on silence, `STATUS_UNKNOWN` (`6`), or `STOPPED` (`8`):** Unfamiliar nonzero statuses verify over the raw wire status and normalize to `STATUS_UNKNOWN`. Only `STATUS_NOT_SUBMITTED` (`4`) is unconditionally retry-safe; otherwise check `EL1Read.orderByCloid`, `EL1Read.openOrders`, and `EL1Read.userFillsInfo` / `userFills` first. **Retention-window caveat:** `orderByCloid` retains completed orders only within `orderStatusesAnchor().windowMs` / `maxItems` (shortened by node restarts); after eviction it returns `working == false`, `state == 0` (`ORDER_STATE_UNKNOWN`), `filledSz == 0`. Never treat `state == 0` as "never placed" or "unfilled" unless the snapshot is in the same `epoch`, `completeSinceMs <= emitCoreMs`, and `height >= requiredHeight` (and wait past expiry before replacing an order).
+3. **Reconcile before retrying on silence, `STATUS_UNKNOWN` (`6`), or `STOPPED` (`8`):** Unfamiliar nonzero statuses verify over the raw wire status and normalize to `STATUS_UNKNOWN`. Only `STATUS_NOT_SUBMITTED` (`4`) is unconditionally retry-safe (fix the [cause](EL1WRITE.md#5-keep-a-timeout-and-reconcile-via-el1read) first, or the retry fails the same way); otherwise check `EL1Read.orderByCloid`, `EL1Read.openOrders`, and `EL1Read.userFillsInfo` / `userFills` first. **Retention-window caveat:** `orderByCloid` retains completed orders only within `orderStatusesAnchor().windowMs` / `maxItems` (shortened by node restarts); after eviction it returns `working == false`, `state == 0` (`ORDER_STATE_UNKNOWN`), `filledSz == 0`. Never treat `state == 0` as "never placed" or "unfilled" unless the snapshot is in the same `epoch`, `completeSinceMs <= emitCoreMs`, and `height >= requiredHeight` (and wait past expiry before replacing an order).
 
 ---
 

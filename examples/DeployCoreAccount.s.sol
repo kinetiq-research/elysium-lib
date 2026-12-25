@@ -17,7 +17,8 @@ import {CoreLinkedProtocol} from "./CoreLinkedProtocol.sol";
 ///
 ///         Path 1 — Same-address `CREATE3` deployment (`A` on Elysium == `A` on HyperEVM):
 ///           1. `predictSameAddress()`       (read-only, prints predicted `A` and its shard `0..31`)
-///           2. Activate `A` on HyperCore BEFORE deploying (send >= 1 USDC on HyperCore to `A` so nobody can squat `A` as an API wallet)
+///           2. Activate `A` on HyperCore BEFORE deploying so nobody can squat `A` as an API wallet
+///              (send any small amount of USDC to `A` on HyperCore; the sender pays a one-time 1 USDC fee on top)
 ///           3. `deploySameAddressElysium()` (broadcast on Elysium `99801`)
 ///           4. `deploySameAddressHyperEvm()`(broadcast on HyperEVM `998`, same deployer & `USER_SALT`)
 ///

@@ -28,12 +28,14 @@
 
 If you are linking manually (e.g. to an existing HyperCore account you manage offchain):
 
-1. **Approve the enclave agent on HyperCore first**, then call `EL1Write.setLink(epoch, highestR, coreAccount)` from your Elysium contract:
+1. **Activate `coreAccount` on HyperCore.** Send it any small amount from an activated account that also has 1 USDC spare for the [one-time activation fee](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/activation-gas-fee), then confirm the HyperCore `/info` `userRole` query returns `"user"`.
+   - `setLink` and the emit functions do **not** check this. If `coreAccount` doesn't exist, your transactions still succeed on Elysium but the actions never reach HyperCore: you get `STATUS_NOT_SUBMITTED` if you requested a callback, and possibly no signal at all.
+2. **Approve the enclave agent on HyperCore**, confirm that `userRole` for the agent address returns `"agent"` with `coreAccount` as its `user` (`extraAgents` omits unnamed agents), then call `EL1Write.setLink(epoch, highestR, coreAccount)` from your Elysium contract:
    - `coreAccount`: the HyperCore account executing your actions.
    - `epoch`: the active enclave key generation (start with the current network epoch; only increases on an enclave key migration).
    - `highestR`: your agent rotation counter. Increment it whenever you rotate your API agent (`EL1Write.advanceHighestR(newR)`) or switch to a new `coreAccount` — older agent indices are retired permanently and can never be reused.
-2. **Keep your agent fresh:** HyperCore API-wallet approvals expire (up to ~180 days from approval; remaining validity observed as short as ~60 days) and are also dropped if your HyperCore account balance hits zero. Because neither Elysium nor the enclave can see `validUntil`, monitor `extraAgents.validUntil` offchain and rotate periodically via `CoreAccount.rotateAndSync` ahead of expiry (see [CORE_ACCOUNT.md](CORE_ACCOUNT.md#42-enclave-agent-rotation--elysium-sync)).
-3. **Submitter selection (optional):** By default, contracts automatically follow the lane's active operator (`FOLLOW_OPERATOR`) — no configuration is needed unless you want to pin a specific enclave instance with `declareSubmitter`.
+3. **Keep your agent fresh:** HyperCore API-wallet approvals expire (up to ~180 days from approval; remaining validity observed as short as ~60 days) and are also dropped if your HyperCore account balance hits zero. Because neither Elysium nor the enclave can see `validUntil`, monitor `extraAgents.validUntil` offchain and rotate periodically via `CoreAccount.rotateAndSync` ahead of expiry (see [CORE_ACCOUNT.md](CORE_ACCOUNT.md#42-enclave-agent-rotation--elysium-sync)).
+4. **Submitter selection (optional):** By default, contracts automatically follow the lane's active operator (`FOLLOW_OPERATOR`) — no configuration is needed unless you want to pin a specific enclave instance with `declareSubmitter`.
 
 ## Encoding & Emitting Actions
 
@@ -115,6 +117,7 @@ Relayers control how much gas they forward to your callback. If you mark a verdi
 
 ### 5. Keep a timeout and reconcile via `EL1Read`
 - On silence, `STATUS_UNKNOWN` (`6`), an unfamiliar nonzero verdict status, or a `FILL_STOPPED` (`8`) fill report (which sets `Rung.needsReconcile`), check `EL1Read.orderByCloid`, `openOrders`, and `userFills` before retrying (remember `orderByCloid`'s bounded retention window — see [QUICKSTART.md](QUICKSTART.md#64-production-callback--reconciliation-safety-rules)). Only `STATUS_NOT_SUBMITTED` (`4`) means the enclave never submitted the action.
+- **Common causes of `STATUS_NOT_SUBMITTED`:** the linked `coreAccount` isn't activated on HyperCore; the agent for the current `highestR` isn't approved yet, has expired, or was replaced; or the action's `expiresAfter` passed before submission. Fix the cause before retrying. Without a callback, these failures leave no signal on Elysium.
 - A callback delivery that mines and reverts is **not resent** by `VerdictDispatcher` (it logs `Delivered(index, ok = false, ...)` vs. `Unattempted(index)` for skipped items that will be retried). Because the signed verdict remains public in the transaction calldata, you can replay it yourself once your receiver issue is fixed.
 
 ## Supported Actions (`EL1Actions`)
