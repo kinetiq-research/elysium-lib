@@ -494,14 +494,14 @@ library EL1Read {
         return CORE.requireLive(maxCoreAgeMs);
     }
 
-    /// @notice Reverts if HyperCore is halted, not `LIVE`, older than `maxCoreAgeMs`, or still inside
-    ///         `gracePeriodSeconds` after the last outage/recovery transition (`since`).
+    /// @notice Reverts if HyperCore is halted, not `LIVE`, unpinned (`coreHeight == 0`), older than `maxCoreAgeMs`,
+    ///         or still inside `gracePeriodSeconds` after the last outage/recovery transition (`since`).
     function requireLiveWithGrace(
         uint64 maxCoreAgeMs,
         uint64 gracePeriodSeconds
     ) internal view returns (uint64 coreHeight, uint64 coreTimeMs) {
         CoreStatus memory s = status();
-        if (s.status != LIVE || s.coreAgeMs > maxCoreAgeMs) {
+        if (s.status != LIVE || s.coreHeight == 0 || s.coreAgeMs > maxCoreAgeMs) {
             revert CoreNotLive(s.status, s.coreAgeMs);
         }
         if (s.since != 0) {
