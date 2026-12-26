@@ -293,6 +293,15 @@ library VerdictLib {
         return (reaction * 64 + 62) / 63 + overhead;
     }
 
+    /// @notice Minimum gas to pass to `requireGas` so a nested call receives `reaction` gas after EIP-150's
+    ///         63/64 rule AND still retains at least `postOverhead` gas after the nested call returns, plus
+    ///         `preOverhead` for work before the nested call.
+    function forwardable(uint256 reaction, uint256 preOverhead, uint256 postOverhead) internal pure returns (uint256) {
+        uint256 eip150 = (reaction * 64 + 62) / 63;
+        uint256 withPost = reaction + postOverhead;
+        return (eip150 > withPost ? eip150 : withPost) + preOverhead;
+    }
+
     // --------------------------------------------------------- low-level digests & validation
 
     /// @notice Validates scalar verdict envelope invariants.
@@ -352,12 +361,14 @@ library VerdictLib {
         uint64 oid,
         uint128 fsz
     ) private pure {
+        // Pack 41 bytes strictly inside `[p, p + 41)` using two overlapping 32-byte stores
+        // (`[p, p + 32)` and `[p + 9, p + 41)`), never writing past `buf`'s allocated length.
         assembly ("memory-safe") {
             let p := add(add(buf, 32), offset)
-            mstore8(p, st)
-            mstore(add(p, 1), shl(128, key))
-            mstore(add(p, 17), shl(192, oid))
-            mstore(add(p, 25), shl(128, fsz))
+            let w0 := or(or(shl(248, st), shl(120, key)), or(shl(56, oid), shr(72, fsz)))
+            let w1 := or(or(shl(192, and(key, 0xffffffffffffffff)), shl(128, oid)), fsz)
+            mstore(p, w0)
+            mstore(add(p, 9), w1)
         }
     }
 
@@ -391,7 +402,7 @@ library VerdictLib {
         bytes32 r;
         bytes32 s;
         uint8 v;
-        assembly {
+        assembly ("memory-safe") {
             let p := signature.offset
             r := calldataload(p)
             s := calldataload(add(p, 32))
