@@ -94,6 +94,7 @@ library EL1Actions {
     error InvalidExpiresAfter(uint64 expiresAfter);
     error InvalidReferrerCode(bytes code);
     error InvalidSubAccountName(bytes name);
+    error ZeroCloid();
 
     // --------------------------------------------------------- orders & lending
 
@@ -118,8 +119,9 @@ library EL1Actions {
     }
 
     /// @notice CoreWriter `cancelByCloid` (id 11), 2 words.
-    /// @dev A zero `cloid` cancels nothing and HyperCore reports success.
+    /// @dev Reverts {ZeroCloid} on `cloid == 0` (a zero `cloid` would cancel nothing while HyperCore reports success).
     function cancelByCloid(uint32 asset, uint128 cloid) internal pure returns (bytes memory) {
+        if (cloid == 0) revert ZeroCloid();
         return abi.encodePacked(_head(CANCEL_BY_CLOID), abi.encode(asset, cloid));
     }
 
@@ -131,7 +133,8 @@ library EL1Actions {
 
     /// @notice `modifyOrder` (`0x010000`), 9 words: replace the resting order named `targetCloid` in one action.
     /// @dev `expiresAfter` (Unix ms, `0` for none) is signed as HyperCore's `expiresAfter`.
-    ///      `targetCloid` is never auto-filled; replacement `cloid == 0` is auto-filled with `EL1Write.cloidFor(intentId)`.
+    ///      `targetCloid` must be non-zero (never auto-filled); replacement `cloid == 0` is auto-filled with
+    ///      `EL1Write.cloidFor(intentId)`. Only resting TIFs (`TIF_ALO`, `TIF_GTC`) are accepted on modify.
     function modifyOrder(
         uint128 targetCloid,
         uint32 asset,
@@ -143,7 +146,8 @@ library EL1Actions {
         uint128 cloid,
         uint64 expiresAfter
     ) internal pure returns (bytes memory) {
-        _tif(tif);
+        if (targetCloid == 0) revert ZeroCloid();
+        _modifyTif(tif);
         return abi.encodePacked(
             _head(MODIFY_ORDER),
             abi.encode(targetCloid, asset, isBuy, limitPx, sz),
@@ -162,6 +166,7 @@ library EL1Actions {
         if (cloids.length != n) revert BatchLengthMismatch(n, cloids.length);
         out = _batch(BATCH_CANCEL_BY_CLOID, n, 0, 2);
         for (uint256 i = 0; i < n; i++) {
+            if (cloids[i] == 0) revert ZeroCloid();
             _put(out, 1 + 2 * i, assets[i]);
             _put(out, 2 + 2 * i, cloids[i]);
         }
@@ -368,6 +373,12 @@ library EL1Actions {
         if (tif < TIF_ALO || tif > TIF_IOC) revert InvalidTif(tif);
     }
 
+    function _modifyTif(
+        uint8 tif
+    ) private pure {
+        if (tif != TIF_ALO && tif != TIF_GTC) revert InvalidTif(tif);
+    }
+
     function _batch(
         uint24 id,
         uint256 n,
@@ -402,7 +413,8 @@ library EL1Actions {
         uint256 n = modifies.length;
         for (uint256 i = 0; i < n; i++) {
             IEL1Write.ModifyElem memory m = modifies[i];
-            _tif(m.tif);
+            if (m.targetCloid == 0) revert ZeroCloid();
+            _modifyTif(m.tif);
             uint256 w = startWord + 8 * i;
             _put(out, w, m.targetCloid);
             _put(out, w + 1, m.asset);
