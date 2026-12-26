@@ -38,6 +38,18 @@ contract ElysiumTokenLibConversionsCaller {
         return ElysiumTokenLib.roundPxToTick1e8(px1e8, szDecimals, isSpotMarket, roundUp);
     }
 
+    function markPx1e8(
+        uint32 perp
+    ) external view returns (uint64) {
+        return ElysiumTokenLib.markPx1e8(perp);
+    }
+
+    function spotPx1e8(
+        uint32 spot
+    ) external view returns (uint64) {
+        return ElysiumTokenLib.spotPx1e8(spot);
+    }
+
     function spotAssetId(
         uint32 spotIndex
     ) external pure returns (uint32) {
@@ -216,6 +228,27 @@ contract ElysiumTokenLibConversionsTest is EL1ReadTestBase {
         mockSpotPx(107, 25_500_000);
 
         assertEq(ElysiumTokenLib.spotPx1e8(107), 2_550_000_000); // $25.50 at 1e8 for limitOrder
+
+        // M-10: Out-of-bounds perp/spot IDs and szDecimals revert cleanly
+        vm.expectRevert(abi.encodeWithSelector(ElysiumTokenLib.InvalidId.selector, ElysiumTokenLib.MAX_PERP_INDEX));
+        caller.markPx1e8(ElysiumTokenLib.MAX_PERP_INDEX);
+
+        mockPerpAssetInfo(
+            1,
+            EL1Read.PerpAssetInfo({coin: "BAD", marginTableId: 0, szDecimals: 7, maxLeverage: 10, onlyIsolated: false})
+        );
+        mockMarkPx(1, 100);
+        vm.expectRevert(abi.encodeWithSelector(ElysiumTokenLib.InvalidDecimals.selector, uint8(7), uint8(6)));
+        caller.markPx1e8(1);
+
+        vm.expectRevert(abi.encodeWithSelector(ElysiumTokenLib.InvalidId.selector, ElysiumTokenLib.MAX_ORDINARY_SPOT));
+        caller.spotPx1e8(ElysiumTokenLib.MAX_ORDINARY_SPOT);
+
+        mockSpotInfo(108, EL1Read.SpotInfo({name: "BAD/USDC", tokens: [uint64(151), uint64(0)]}));
+        mockTokenInfo(151, _tokenInfo(address(0), 9, 9, 0));
+        mockSpotPx(108, 100);
+        vm.expectRevert(abi.encodeWithSelector(ElysiumTokenLib.InvalidDecimals.selector, uint8(9), uint8(8)));
+        caller.spotPx1e8(108);
     }
 
     function test_roundPxToTick1e8_sigFigsDecimalsAndIntegerExemption() public {

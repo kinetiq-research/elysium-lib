@@ -321,6 +321,28 @@ contract ElysiumTokenLibTest is ElysiumBridgeMocks {
         router.setGateway(H_USDC, address(1));
         assertEq(ElysiumTokenLib.hyperEvmToElysium(H_USDC), address(0));
         assertEq(ElysiumTokenLib.elysiumToHyperEvm(address(eUsdc)), address(0));
+
+        // M-08: Disabled canonical bridged token MUST fail closed even if an attacker deploys a reverse mirror H' for it
+        address fakeReverseMirror = address(0x2099);
+        bridgeFactory.setMirror(address(eUsdc), fakeReverseMirror);
+        address hijackWallet = _deployFactoryWallet(address(eUsdc), fakeReverseMirror);
+        router.setGateway(fakeReverseMirror, address(mirrorGw));
+        mirrorGw.setL2Token(fakeReverseMirror, hijackWallet);
+        assertEq(ElysiumTokenLib.elysiumToHyperEvm(address(eUsdc)), address(0));
+    }
+
+    function test_adversarial_gasStarvationRevertsInsteadOfReturningZero() public {
+        // M-04: Tuned low gas must revert InsufficientGasForCall instead of coercing valid token to address(0)
+        MockArbToken eUsdc = new MockArbToken(H_USDC);
+        standardGw.setL2Token(H_USDC, address(eUsdc));
+        assertEq(caller.hyperEvmToElysium(H_USDC), address(eUsdc));
+        assertEq(caller.elysiumToHyperEvm(address(eUsdc)), H_USDC);
+
+        vm.expectRevert();
+        caller.hyperEvmToElysium{gas: 50_000}(H_USDC);
+
+        vm.expectRevert();
+        caller.elysiumToHyperEvm{gas: 50_000}(address(eUsdc));
     }
 
     function test_adversarial_zeroAddressEoaAndZeroGateway() public {

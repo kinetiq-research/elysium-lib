@@ -94,6 +94,7 @@ library ElysiumTokenLib {
     error InvalidAssetIdComponent();
     error InvalidId(uint32 id);
     error InvalidDecimals(uint8 szDecimals, uint8 baseWeiDecimals);
+    error InsufficientGasForCall(uint256 available, uint256 required);
 
     // --------------------------------------------------------- config
 
@@ -177,9 +178,13 @@ library ElysiumTokenLib {
                 if (ITokenGateway(cfg.mirrorGateway).calculateL2TokenAddress(l1) != address(0)) return address(0);
                 return l1;
             }
+            // Fail closed if `elysiumToken` matches an allowlisted canonical gateway for `l1` even when the
+            // router disabled/migrated `l1`, so a permissionless reverse mirror (H') can never hijack E -> H.
+            if (_matchesAnyCanonicalGateway(cfg, l1, elysiumToken)) return address(0);
         }
 
         // 2. Mirror bridge (Elysium-origin native token)
+        _requireForwardableGas(UNTRUSTED_MIRROR_CALL_GAS);
         address mirror;
         try IElysiumBridgeFactory(cfg.bridgeFactory).expectedL1Mirror{gas: UNTRUSTED_MIRROR_CALL_GAS}(elysiumToken)
         returns (address m) {
@@ -363,8 +368,12 @@ library ElysiumTokenLib {
     function spotPx1e8(
         uint32 spot
     ) internal view returns (uint64) {
+        if (spot >= MAX_ORDINARY_SPOT && !isOutcome(spot)) revert InvalidId(spot);
         EL1Read.SpotInfo memory sInfo = EL1Read.spotInfo(spot);
-        uint8 baseSzDecimals = EL1Read.tokenInfo(uint32(sInfo.tokens[0])).szDecimals;
+        uint64 baseToken = sInfo.tokens[0];
+        if (baseToken > type(uint32).max) revert InvalidAssetIdComponent();
+        uint8 baseSzDecimals = EL1Read.tokenInfo(uint32(baseToken)).szDecimals;
+        if (baseSzDecimals > 8) revert InvalidDecimals(baseSzDecimals, 8);
         return _toUint64(uint256(EL1Read.spotPx(spot)) * (10 ** uint256(baseSzDecimals)));
     }
 
@@ -578,24 +587,51 @@ library ElysiumTokenLib {
         return gw == cfg.standardGateway || gw == cfg.whypeGateway || gw == cfg.customGateway;
     }
 
+    function _matchesAnyCanonicalGateway(
+        BridgeConfig memory cfg,
+        address l1,
+        address expectedL2
+    ) private view returns (bool) {
+        return ITokenGateway(cfg.standardGateway).calculateL2TokenAddress(l1) == expectedL2
+            || ITokenGateway(cfg.whypeGateway).calculateL2TokenAddress(l1) == expectedL2
+            || ITokenGateway(cfg.customGateway).calculateL2TokenAddress(l1) == expectedL2;
+    }
+
     function _isFactoryWallet(
         BridgeConfig memory cfg,
         address underlying,
         address l1Mirror,
         address candidateWallet
     ) private view returns (bool) {
-        if (underlying == address(0) || candidateWallet.code.length == 0) return false;
+        if (underlying == address(0) || underlying.code.length == 0 || candidateWallet.code.length == 0) return false;
         bytes32 salt = keccak256(abi.encode(underlying, l1Mirror));
         return IBeaconProxyFactory(cfg.l2WalletProxyFactory).calculateExpectedAddress(cfg.bridgeFactory, salt)
             == candidateWallet;
     }
 
-    function _tryCallAddress(address target, bytes4 selector) private view returns (bool, address) {
+    /// @dev Enforces EIP-150 63/64 headroom so a caller cannot starve a gas-capped subcall into returning `false`.
+    function _requireForwardableGas(
+        uint256 requiredGas
+    ) private view {
+        uint256 available = gasleft();
+        if (available < 3_000 || ((available - 3_000) * 63) / 64 < requiredGas) {
+            revert InsufficientGasForCall(available, requiredGas);
+        }
+    }
+
+    /// @dev Bounded 32-byte copy prevents returndata bombs while EIP-150 headroom prevents gas-starvation coercion.
+    function _tryCallAddress(address target, bytes4 selector) private view returns (bool ok, address result) {
         if (target.code.length == 0) return (false, address(0));
-        (bool ok, bytes memory data) = target.staticcall{gas: UNTRUSTED_CALL_GAS}(abi.encodeWithSelector(selector));
-        if (!ok || data.length < 32) return (false, address(0));
-        uint256 word = abi.decode(data, (uint256));
-        if (word >> 160 != 0) return (false, address(0));
+        _requireForwardableGas(UNTRUSTED_CALL_GAS);
+        uint256 word;
+        uint256 rds;
+        assembly ("memory-safe") {
+            mstore(0x00, selector)
+            ok := staticcall(UNTRUSTED_CALL_GAS, target, 0x00, 0x04, 0x00, 0x20)
+            rds := returndatasize()
+            word := mload(0x00)
+        }
+        if (!ok || rds < 32 || (word >> 160) != 0) return (false, address(0));
         return (true, address(uint160(word)));
     }
 
@@ -611,7 +647,10 @@ library ElysiumTokenLib {
     function _perpPxScale(
         uint32 perp
     ) private view returns (uint256) {
-        return (10 ** uint256(EL1Read.perpAssetInfo(perp).szDecimals)) * 100;
+        if (perp >= MAX_PERP_INDEX) revert InvalidId(perp);
+        uint8 szDecimals = EL1Read.perpAssetInfo(perp).szDecimals;
+        if (szDecimals > 6) revert InvalidDecimals(szDecimals, 6);
+        return (10 ** uint256(szDecimals)) * 100;
     }
 
     function _registry() private pure returns (ICoreTokenRegistry) {
