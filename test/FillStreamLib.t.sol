@@ -39,6 +39,22 @@ contract FillStreamHarness {
         L.defaultStore().expectModify(placeId, element, modifyId);
     }
 
+    function notePlace(bytes32 id, uint8 status, uint128 filledSz) external returns (L.Settlement) {
+        return L.defaultStore().notePlace(id, status, filledSz);
+    }
+
+    function applyFill(bytes32 intentId, VerdictLib.Fill memory v) external returns (uint8) {
+        return L.defaultStore().applyFill(intentId, v);
+    }
+
+    function rung(bytes32 placeId, uint8 element) external view returns (L.Rung memory) {
+        return L.defaultStore().rungOf(placeId, element);
+    }
+
+    function head(bytes32 placeId, uint8 element) external view returns (bytes32) {
+        return L.defaultStore().headOf(placeId, element);
+    }
+
     function onFill(
         address agent,
         bytes32 intentId,
@@ -936,5 +952,117 @@ contract FillStreamLibTest {
         uint256 verdict = _m(_batchCall(m, VerdictLib.BATCH_PARTIAL, sts, f));
         emit log_named_uint("trackModify, 39 rungs (the emit side)", track);
         emit log_named_uint("39-element modify verdict, Partial 20/19", verdict);
+    }
+
+    function _mkFill(
+        uint8 element,
+        uint16 seq,
+        uint8 flags,
+        uint64 cumSz,
+        bytes32 placedBy
+    ) internal pure returns (VerdictLib.Fill memory f) {
+        f.element = element;
+        f.seq = seq;
+        f.flags = flags;
+        f.cumSz = cumSz;
+        f.cumQuote = uint128(cumSz) * PX;
+        f.placedBy = placedBy;
+    }
+
+    function test_auditFixes_coupledCumQuoteStaleIgnoreTerminalBeforeFinalAndBatchGuards() public {
+        // M-16 & M-19: out-of-order fills couple position+cumQuote and return IGNORED_STALE when superseded
+        {
+            bytes32 id = keccak256("audit.m16");
+            h.notePlace(id, VerdictLib.STATUS_ACCEPTED, 0);
+
+            VerdictLib.Fill memory f2 = _mkFill(0, 2, 0, 10, id);
+            f2.cumQuote = 10_000;
+            require(h.applyFill(id, f2) == 0, "seq2 accepted");
+            require(h.rung(id, 0).position == 10 && h.rung(id, 0).cumQuote == 10_000, "seq2 state");
+
+            VerdictLib.Fill memory f1 = _mkFill(0, 1, 0, 5, id);
+            f1.cumQuote = 99_999;
+            vm.expectEmit(true, false, false, true);
+            emit L.FillIgnored(id, 0, 1, L.IGNORED_STALE);
+            require(h.applyFill(id, f1) == L.IGNORED_STALE, "seq1 stale");
+            require(h.rung(id, 0).position == 10 && h.rung(id, 0).cumQuote == 10_000, "seq1 no corrupt");
+
+            // Place verdict raising position clears stale cumQuote until matching fill repopulates it
+            bytes32 id2 = keccak256("audit.m16.raise");
+            VerdictLib.Fill memory fEarly = _mkFill(0, 1, 0, 4, id2);
+            fEarly.cumQuote = 4_000;
+            require(h.applyFill(id2, fEarly) == 0, "early accepted");
+            h.notePlace(id2, VerdictLib.STATUS_ACCEPTED, 8);
+            require(h.rung(id2, 0).position == 8 && h.rung(id2, 0).cumQuote == 0, "raise clears stale quote");
+            VerdictLib.Fill memory fMatch = _mkFill(0, 2, 0, 8, id2);
+            fMatch.cumQuote = 8_000;
+            require(h.applyFill(id2, fMatch) == 0, "match accepted");
+            require(h.rung(id2, 0).cumQuote == 8_000, "match repopulates quote");
+        }
+
+        // M-19: TERMINAL arriving before FINAL still preserves headFilled when head FINAL arrives late
+        {
+            bytes32 id = keccak256("audit.m19.tbf");
+            h.notePlace(id, VerdictLib.STATUS_ACCEPTED, 0);
+            require(h.applyFill(id, _mkFill(0, 2, VerdictLib.FILL_TERMINAL, 10, id)) == 0, "term accepted");
+            require(h.rung(id, 0).terminal && !h.rung(id, 0).headFilled, "term only");
+
+            vm.expectEmit(true, false, false, true);
+            emit L.FillIgnored(id, 0, 1, L.IGNORED_AFTER_TERMINAL);
+            require(
+                h.applyFill(id, _mkFill(0, 1, VerdictLib.FILL_FINAL, 10, id)) == L.IGNORED_AFTER_TERMINAL,
+                "late final ignored"
+            );
+            require(h.rung(id, 0).headFilled && h.rung(id, 0).terminal, "headFilled preserved");
+        }
+
+        // M-17: expectModify rejects bytes32(0) and does not wipe headFilled or move head on a terminal rung
+        {
+            bytes32 id = keccak256("audit.m17");
+            (bool ok, bytes memory ret) = address(h).call(abi.encodeCall(h.expectModify, (id, 0, bytes32(0))));
+            require(!ok && bytes4(ret) == L.ZeroModifyId.selector, "zero modifyId reverts");
+
+            h.notePlace(id, VerdictLib.STATUS_ACCEPTED, 0);
+            h.applyFill(id, _mkFill(0, 1, VerdictLib.FILL_FINAL | VerdictLib.FILL_TERMINAL, 10, id));
+            require(h.rung(id, 0).terminal && h.rung(id, 0).headFilled, "terminal filled");
+
+            h.expectModify(id, 0, keccak256("audit.m17.lateMod"));
+            require(h.rung(id, 0).headFilled && h.head(id, 0) == id, "terminal rung untouched");
+        }
+
+        // M-18: same-rung multi-element batch modify (1 error + 1 resting) keeps rung open
+        {
+            bytes32 id = keccak256("audit.m18.multi");
+            bytes32 modId = keccak256("audit.m18.mod");
+            bytes32[] memory places = new bytes32[](2);
+            places[0] = id;
+            places[1] = id;
+            uint8[] memory elems = new uint8[](2);
+            elems[0] = 0;
+            elems[1] = 0;
+            uint8[] memory sts = new uint8[](2);
+            sts[0] = VerdictLib.EL_ERROR;
+            sts[1] = VerdictLib.EL_RESTING;
+            h.noteModifyBatch(modId, VerdictLib.BATCH_PARTIAL, sts, places, elems);
+            require(h.applyFill(id, _mkFill(0, 1, 0, 5, modId)) == 0, "resting sibling keeps rung open");
+            require(h.rung(id, 0).position == 5, "position credited");
+        }
+
+        // L-13: notePlaceBatch does not credit filledSzs on BATCH_REJECTED or EL_ERROR elements
+        {
+            bytes32 idRej = keccak256("audit.l13.rej");
+            uint8[] memory sts = new uint8[](2);
+            sts[0] = VerdictLib.EL_FILLED;
+            sts[1] = VerdictLib.EL_ERROR;
+            uint128[] memory fsz = new uint128[](2);
+            fsz[0] = 50;
+            fsz[1] = 75;
+            h.notePlaceBatch(idRej, VerdictLib.BATCH_REJECTED, sts, fsz);
+            require(h.rung(idRej, 0).position == 0 && h.rung(idRej, 1).position == 0, "rejected credits nothing");
+
+            bytes32 idPart = keccak256("audit.l13.part");
+            h.notePlaceBatch(idPart, VerdictLib.BATCH_PARTIAL, sts, fsz);
+            require(h.rung(idPart, 0).position == 50 && h.rung(idPart, 1).position == 0, "error credits nothing");
+        }
     }
 }

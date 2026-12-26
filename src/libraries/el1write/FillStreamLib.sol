@@ -59,6 +59,9 @@ library FillStreamLib {
     uint8 internal constant IGNORED_MODIFY_NEVER_RESTED = 2;
     /// `FillIgnored.reason`: the element's stream already ended (`TERMINAL` or `STOPPED`) (R4).
     uint8 internal constant IGNORED_AFTER_TERMINAL = 3;
+    /// `FillIgnored.reason`: the report is superseded (`cumSz`/`cumQuote` does not advance the rung) and carries
+    /// no actionable R4 flag (`FINAL`, `TERMINAL`, or `STOPPED`).
+    uint8 internal constant IGNORED_STALE = 4;
 
     /// One bit per element a report can name (`VerdictLib.MAX_BATCH_ELEMENTS`).
     uint64 internal constant ALL_ELEMENTS = (uint64(1) << 39) - 1;
@@ -132,6 +135,7 @@ library FillStreamLib {
     error AlreadySettled(bytes32 intentId);
     error FillAlreadySeen(bytes32 intentId, uint16 seq);
     error ElementOutOfRange(uint256 element);
+    error ZeroModifyId();
 
     /// @notice The store at a caller-chosen storage slot (e.g. to preserve an existing slot across an upgrade).
     function storeAt(
@@ -233,12 +237,14 @@ library FillStreamLib {
 
         uint64 mask;
         uint64 bit = 1;
+        bool batchRejected = normBatch == VerdictLib.BATCH_REJECTED;
         for (uint256 j = 0; j < n; j++) {
-            if (!_mayRest(statuses[j])) mask |= bit;
-            if (filledSzs[j] != 0) _raise(s.rungs[placeId][j], filledSzs[j]);
+            bool mayRest = _mayRest(statuses[j]);
+            if (!mayRest) mask |= bit;
+            if (!batchRejected && mayRest && filledSzs[j] != 0) _raise(s.rungs[placeId][j], filledSzs[j]);
             bit <<= 1;
         }
-        if (normBatch == VerdictLib.BATCH_REJECTED) mask = ALL_ELEMENTS;
+        if (batchRejected) mask = ALL_ELEMENTS;
         s.intents[placeId] = IntentState(Settlement.Final, normBatch, mask, uint40(block.timestamp));
     }
 
@@ -246,7 +252,9 @@ library FillStreamLib {
     /// `(placeIds[j], elems[j])`, the receiver's own bookkeeping from emit time. An element that is
     /// not `EL_RESTING`, `EL_FILLED` or `EL_UNKNOWN` issued no successor, so reports `placedBy`
     /// this modify on that rung are ignored (R3). A batch `Rejected` covers every element through
-    /// its status. Filled sizes are not taken (R2).
+    /// its status (skipping per-element storage writes). If a batch modifies the same `(placeId, e)`
+    /// multiple times and at least one element may rest, that rung stays open for fills. Filled sizes
+    /// are not taken (R2).
     ///
     /// @dev Does not move any rung's head: {expectModify} at emit is the only writer (R4).
     /// Unfamiliar nonzero batch statuses normalize to `STATUS_UNKNOWN` so they never collide with
@@ -265,10 +273,46 @@ library FillStreamLib {
         if (n == 0 || n > VerdictLib.MAX_BATCH_ELEMENTS) revert VerdictLib.BatchCountOutOfRange(n);
         if (s.intents[modifyId].settlement != Settlement.None) revert AlreadySettled(modifyId);
 
-        for (uint256 j = 0; j < n; j++) {
-            uint8 e = elems[j];
-            if (e >= VerdictLib.MAX_BATCH_ELEMENTS) revert ElementOutOfRange(e);
-            if (!_mayRest(statuses[j])) s.modifyNeverRested[modifyId][placeIds[j]] |= uint64(1) << e;
+        if (normBatch == VerdictLib.BATCH_REJECTED) {
+            // Validate all elements/statuses, but skip per-rung SSTORE writes because `_modifyNeverRested`
+            // already checks `neverRested(s.intents[modifyId].status)` (`BATCH_REJECTED == STATUS_REJECTED`).
+            for (uint256 j = 0; j < n; j++) {
+                if (elems[j] >= VerdictLib.MAX_BATCH_ELEMENTS) revert ElementOutOfRange(elems[j]);
+                VerdictLib.elementStatusOrUnknown(statuses[j]);
+            }
+        } else {
+            // Aggregate per unique `placeId` in memory: a rung modified multiple times in one batch is only
+            // marked never-rested if NONE of its elements in this batch may rest (`neverMask & ~restMask`).
+            bytes32[] memory uniquePlaces = new bytes32[](n);
+            uint64[] memory neverMasks = new uint64[](n);
+            uint64[] memory restMasks = new uint64[](n);
+            uint256 uCount = 0;
+
+            for (uint256 j = 0; j < n; j++) {
+                uint8 e = elems[j];
+                if (e >= VerdictLib.MAX_BATCH_ELEMENTS) revert ElementOutOfRange(e);
+                bool mayRest = _mayRest(statuses[j]);
+                bytes32 pid = placeIds[j];
+                uint256 idx = uCount;
+                for (uint256 k = 0; k < uCount; k++) {
+                    if (uniquePlaces[k] == pid) {
+                        idx = k;
+                        break;
+                    }
+                }
+                if (idx == uCount) {
+                    uniquePlaces[uCount] = pid;
+                    uCount++;
+                }
+                uint64 bit = uint64(1) << e;
+                if (mayRest) restMasks[idx] |= bit;
+                else neverMasks[idx] |= bit;
+            }
+
+            for (uint256 k = 0; k < uCount; k++) {
+                uint64 effectiveNever = neverMasks[k] & ~restMasks[k];
+                if (effectiveNever != 0) s.modifyNeverRested[modifyId][uniquePlaces[k]] |= effectiveNever;
+            }
         }
         s.intents[modifyId] = IntentState(Settlement.Final, normBatch, 0, uint40(block.timestamp));
     }
@@ -276,14 +320,18 @@ library FillStreamLib {
     /// @notice **Required for R4.** Call in the transaction that emits a modify, once per element
     /// it modifies: `modifyId` becomes the element's latest head, and {Rung.headFilled} clears.
     ///
-    /// @dev The head moves only here, in emit order, never on a verdict. So a `TERMINAL` placed by
+    /// @dev Reverts {ZeroModifyId} if `modifyId == bytes32(0)` and returns early without mutating an
+    /// already-terminal rung (so a batch modify touching one already-closed rung still tracks the rest).
+    /// The head moves only here, in emit order, never on a verdict. So a `TERMINAL` placed by
     /// the latest modify reads as linked even when it lands before that modify's verdict,
     /// and an older modify's late verdict cannot move the head back. A receiver that skips
     /// this sees every `TERMINAL` placed by a modify as unlinked.
     function expectModify(Store storage s, bytes32 placeId, uint8 element, bytes32 modifyId) internal {
         if (element >= VerdictLib.MAX_BATCH_ELEMENTS) revert ElementOutOfRange(element);
-        s.heads[placeId][element] = modifyId;
+        if (modifyId == bytes32(0)) revert ZeroModifyId();
         Rung storage r = s.rungs[placeId][element];
+        if (r.terminal) return;
+        s.heads[placeId][element] = modifyId;
         if (r.headFilled) r.headFilled = false;
     }
 
@@ -327,15 +375,35 @@ library FillStreamLib {
         {
             uint8 reason = _ignoredReason(s, intentId, e, v.placedBy, r.terminal);
             if (reason != 0) {
+                // Out-of-order TERMINAL-before-FINAL: still preserve `headFilled` when a valid head FINAL
+                // report arrives after a clean (linked) TERMINAL already closed the stream.
+                if (
+                    reason == IGNORED_AFTER_TERMINAL && !r.headFilled && !r.needsReconcile
+                        && (v.flags & VerdictLib.FILL_FINAL != 0) && v.placedBy == headOf(s, intentId, e)
+                        && _ignoredReason(s, intentId, e, v.placedBy, false) == 0
+                ) {
+                    rSlot.headFilled = true;
+                }
                 emit FillIgnored(intentId, e, v.seq, reason);
                 return reason;
             }
         }
 
-        if (v.cumSz > r.position) r.position = v.cumSz;
-        if (v.cumQuote > r.cumQuote) r.cumQuote = v.cumQuote;
+        // Couple `position` and `cumQuote` updates so out-of-order fills never mix size from one seq
+        // with quote from another. Superseded fills carrying no R4 flag return `IGNORED_STALE`.
+        bool advances = v.cumSz > r.position || (v.cumSz == r.position && v.cumQuote > r.cumQuote);
+        bool hasR4Flags = v.flags & (VerdictLib.FILL_FINAL | VerdictLib.FILL_TERMINAL | VerdictLib.FILL_STOPPED) != 0;
+        if (!advances && !hasR4Flags && r.position > 0) {
+            emit FillIgnored(intentId, e, v.seq, IGNORED_STALE);
+            return IGNORED_STALE;
+        }
+
+        if (advances) {
+            r.position = v.cumSz;
+            r.cumQuote = v.cumQuote;
+        }
         r.lastReportAt = uint40(block.timestamp);
-        if (v.flags & (VerdictLib.FILL_FINAL | VerdictLib.FILL_TERMINAL | VerdictLib.FILL_STOPPED) != 0) {
+        if (hasR4Flags) {
             _applyR4Flags(s, intentId, e, v.flags, v.placedBy, r);
         }
         rSlot.position = r.position;
@@ -465,10 +533,15 @@ library FillStreamLib {
     }
 
     /// @dev R2: a max, never an assignment. A filled size above `uint64` saturates; the enclave
-    /// caps it at the order size, so it does not occur.
+    /// caps it at the order size, so it does not occur. Clears `cumQuote` when raising `position`
+    /// from a verdict (which carries no quote) so `cumQuote` never lags `position`; the matching
+    /// fill report repopulates `cumQuote` via `v.cumSz == r.position && v.cumQuote > r.cumQuote`.
     function _raise(Rung storage r, uint128 filled) private {
         // forge-lint: disable-next-line(unsafe-typecast)
         uint64 sz = filled > type(uint64).max ? type(uint64).max : uint64(filled);
-        if (sz > r.position) r.position = sz;
+        if (sz > r.position) {
+            r.position = sz;
+            r.cumQuote = 0;
+        }
     }
 }
