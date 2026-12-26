@@ -83,6 +83,20 @@ contract EL1WriteHarness is IEL1WriteCallback {
         return EL1Actions.limitOrder(0, true, 100, 10, false, tif, 0);
     }
 
+    function cancelByCloid(uint32 asset, uint128 cloid) external pure returns (bytes memory) {
+        return EL1Actions.cancelByCloid(asset, cloid);
+    }
+
+    function modifyOrder(uint128 targetCloid, uint8 tif) external pure returns (bytes memory) {
+        return EL1Actions.modifyOrder(targetCloid, 0, true, 100, 10, false, tif, 0, 0);
+    }
+
+    function batchModify(
+        IEL1Write.ModifyElem[] calldata modifies
+    ) external pure returns (bytes memory) {
+        return EL1Actions.batchModify(modifies);
+    }
+
     function borrowLend(
         uint8 op
     ) external pure returns (bytes memory) {
@@ -419,7 +433,7 @@ contract EL1WriteTest is EL1WriteTestBase {
             EL1Actions.borrowLend(EL1Actions.BORROW_LEND_SUPPLY, 1, 2),
             EL1Actions.setAbstraction(address(0xCAFE), EL1Actions.ABSTRACTION_UNIFIED_ACCOUNT),
             EL1Actions.splitOutcome(7, 100),
-            EL1Actions.modifyOrder(11, 22, true, 33, 44, false, EL1Actions.TIF_IOC, 0, 66),
+            EL1Actions.modifyOrder(11, 22, true, 33, 44, false, EL1Actions.TIF_GTC, 0, 66),
             EL1Actions.updateLeverage(4, true, 20),
             EL1Actions.updateIsolatedMargin(4, true, true, 5_000_000),
             EL1Actions.scheduleCancel(1_700_000_060_000),
@@ -505,6 +519,31 @@ contract EL1WriteTest is EL1WriteTestBase {
 
         vm.expectRevert(abi.encodeWithSelector(EL1Actions.InvalidSubAccountName.selector, bytes("BAD NAME")));
         harness.createSubAccount("BAD NAME");
+
+        // M-11 & M-22: reject TIF_IOC on modify and zero cloid / targetCloid
+        vm.expectRevert(abi.encodeWithSelector(EL1Actions.InvalidTif.selector, EL1Actions.TIF_IOC));
+        harness.modifyOrder(11, EL1Actions.TIF_IOC);
+
+        vm.expectRevert(EL1Actions.ZeroCloid.selector);
+        harness.modifyOrder(0, EL1Actions.TIF_GTC);
+
+        vm.expectRevert(EL1Actions.ZeroCloid.selector);
+        harness.cancelByCloid(0, 0);
+
+        uint32[] memory badAssets = new uint32[](1);
+        uint128[] memory badCloids = new uint128[](1);
+        vm.expectRevert(EL1Actions.ZeroCloid.selector);
+        harness.batchCancelByCloid(badAssets, badCloids);
+
+        IEL1Write.ModifyElem[] memory badMods = new IEL1Write.ModifyElem[](1);
+        badMods[0] = IEL1Write.ModifyElem(1, 0, true, 100, 10, false, EL1Actions.TIF_IOC, 0);
+        vm.expectRevert(abi.encodeWithSelector(EL1Actions.InvalidTif.selector, EL1Actions.TIF_IOC));
+        harness.batchModify(badMods);
+
+        badMods[0].targetCloid = 0;
+        badMods[0].tif = EL1Actions.TIF_GTC;
+        vm.expectRevert(EL1Actions.ZeroCloid.selector);
+        harness.batchModify(badMods);
     }
 
     function test_verdictLib_batchElementsHashMemorySafetyAndForwardablePostOverhead() public pure {
@@ -521,7 +560,7 @@ contract EL1WriteTest is EL1WriteTestBase {
                 sts[i] = VerdictLib.EL_RESTING;
                 keys[i] = uint128(0x1111_2222_3333_4444_5555_6666_7777_0000 + i);
                 oids[i] = uint64(0xAAAA_BBBB_CCCC_0000 + i);
-                fszs[i] = uint128(0xDEAD_BEEF_CAFE_0000_0000_0000_0000_0000 + i);
+                fszs[i] = uint128(0xDEAD_BEEF_CAFE_0000_0000_0000_0000 + i);
                 expectedPacked = abi.encodePacked(expectedPacked, sts[i], keys[i], oids[i], fszs[i]);
             }
             // Write a sentinel word at free memory pointer before hashing and assert nothing past buf overwrote it
