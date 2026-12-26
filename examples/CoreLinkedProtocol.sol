@@ -29,7 +29,7 @@ contract CoreLinkedProtocol is ElysiumCoreLinked, IEL1WriteVerdictReceiver {
 
     uint64 public constant CALLBACK_GAS_LIMIT = 200_000;
     uint256 public constant VERDICT_REACTION_GAS = 40_000;
-    uint256 public constant VERDICT_OVERHEAD_GAS = 30_000;
+    uint256 public constant VERDICT_OVERHEAD_GAS = 65_000;
     /// @notice Recommended `1.5x` cap headroom over bare `EL1Write.quoteCallback` (`> 9/8` deliverer poster margin).
     uint256 public constant FEE_HEADROOM_NUM = 3;
     uint256 public constant FEE_HEADROOM_DEN = 2;
