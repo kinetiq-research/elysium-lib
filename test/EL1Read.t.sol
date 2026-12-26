@@ -724,6 +724,16 @@ contract EL1ReadTest is EL1ReadTestBase {
         }
     }
 
+    function test_requireLiveWithGrace_rejectsUnpinnedZeroCoreHeight() public {
+        vm.mockCall(
+            EL1Read.CORE_ADDRESS,
+            abi.encodeCall(IEL1Read.status, ()),
+            abi.encode(EL1Read.LIVE, uint8(0), uint64(0), uint64(0), uint64(0), uint64(0), uint64(0), uint64(1))
+        );
+        vm.expectRevert(abi.encodeWithSelector(EL1Read.CoreNotLive.selector, EL1Read.LIVE, uint64(0)));
+        caller.requireLiveWithGrace(2_000, 3_600);
+    }
+
     function _independentFills(uint256 count, uint256 salt) private pure returns (EL1Read.Fill[] memory fills) {
         fills = new EL1Read.Fill[](count);
         for (uint256 i = 0; i < count; i++) {
