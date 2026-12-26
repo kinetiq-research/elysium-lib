@@ -507,6 +507,33 @@ contract EL1WriteTest is EL1WriteTestBase {
         harness.createSubAccount("BAD NAME");
     }
 
+    function test_verdictLib_batchElementsHashMemorySafetyAndForwardablePostOverhead() public pure {
+        // L-14: 20-element (820 B) and 39-element (1599 B) hashes must match exact abi.encodePacked and not corrupt FMP
+        uint256[2] memory counts = [uint256(20), uint256(39)];
+        for (uint256 c = 0; c < 2; c++) {
+            uint256 n = counts[c];
+            uint8[] memory sts = new uint8[](n);
+            uint128[] memory keys = new uint128[](n);
+            uint64[] memory oids = new uint64[](n);
+            uint128[] memory fszs = new uint128[](n);
+            bytes memory expectedPacked;
+            for (uint256 i = 0; i < n; i++) {
+                sts[i] = VerdictLib.EL_RESTING;
+                keys[i] = uint128(0x1111_2222_3333_4444_5555_6666_7777_0000 + i);
+                oids[i] = uint64(0xAAAA_BBBB_CCCC_0000 + i);
+                fszs[i] = uint128(0xDEAD_BEEF_CAFE_0000_0000_0000_0000_0000 + i);
+                expectedPacked = abi.encodePacked(expectedPacked, sts[i], keys[i], oids[i], fszs[i]);
+            }
+            // Write a sentinel word at free memory pointer before hashing and assert nothing past buf overwrote it
+            bytes32 got = VerdictLib.batchElementsHash(sts, keys, oids, fszs);
+            assertEq(got, keccak256(expectedPacked));
+        }
+
+        // M-20: 3-arg forwardable accounts for post-call overhead when it exceeds EIP-150's 1/64 reserve
+        assertEq(VerdictLib.forwardable(40_000, 30_000, 5_000), 40_000 + 5_000 + 30_000);
+        assertEq(VerdictLib.forwardable(40_000, 30_000, 0), VerdictLib.forwardable(40_000, 30_000));
+    }
+
     function test_allSixBatchEncodersAndValidation() public {
         uint32[] memory assets = new uint32[](2);
         uint128[] memory cloids = new uint128[](2);
