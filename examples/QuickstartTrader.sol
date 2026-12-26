@@ -26,7 +26,7 @@ contract QuickstartTrader is IEL1WriteVerdictReceiver, IEL1WriteFillReceiver {
     uint64 public constant CALLBACK_GAS_LIMIT = 200_000;
     uint64 public constant FILL_GAS_LIMIT = 150_000;
     uint256 public constant VERDICT_REACTION_GAS = 40_000;
-    uint256 public constant VERDICT_OVERHEAD_GAS = 30_000;
+    uint256 public constant VERDICT_OVERHEAD_GAS = 65_000;
     /// @notice Recommended `1.5x` cap headroom over bare `EL1Write.quoteCallback` (`> 9/8` deliverer poster margin).
     uint256 public constant FEE_HEADROOM_NUM = 3;
     uint256 public constant FEE_HEADROOM_DEN = 2;
@@ -96,11 +96,14 @@ contract QuickstartTrader is IEL1WriteVerdictReceiver, IEL1WriteFillReceiver {
         EL1Write.CANONICAL.fundCallbacks{value: msg.value}(address(this));
     }
 
-    /// @notice Withdraws available HYPE from `callbackBalanceOf(address(this))` (including settled refunds).
+    /// @notice Withdraws available HYPE from `callbackBalanceOf(address(this))` (including settled refunds) and
+    ///         forwards it to `owner`.
     function withdrawEscrow(
         uint256 amount
     ) external onlyOwner {
         EL1Write.CANONICAL.withdrawCallbacks(amount);
+        (bool ok,) = owner.call{value: amount}("");
+        require(ok, "QuickstartTrader: hype transfer failed");
     }
 
     /// @return available  Uncharged escrow in `callbackBalanceOf` (withdrawable via `withdrawEscrow`).

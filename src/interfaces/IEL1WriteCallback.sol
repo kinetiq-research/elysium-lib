@@ -9,6 +9,10 @@ pragma solidity ^0.8.24;
 ///      are signed by the agent of the link it was emitted under, and keep arriving under that agent after a
 ///      rotation. Unfamiliar nonzero statuses are verified over the raw wire status before being treated as
 ///      `STATUS_UNKNOWN`.
+///      **Do NOT call `EL1Read` precompiles (`0x800`–`0x8FF`, except `0x809`) inside callbacks:** `VerdictDispatcher`
+///      runs with an empty EIP-2930 `accessList`, so any HyperCore read reverts `EL1ReadUnavailable(2)` on-chain
+///      (`0xE15` control views such as `blockTimeMs()` remain callable). Reconcile in a separate transaction with
+///      `eth_createAccessList`.
 interface IEL1WriteVerdictReceiver {
     function onVerdict(
         bytes32 intentId,

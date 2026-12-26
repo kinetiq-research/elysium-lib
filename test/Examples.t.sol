@@ -29,6 +29,8 @@ contract ExamplesTest is EL1ReadTestBase, EL1WriteTestBase {
     address internal agent2;
     address internal constant CORE_ACCOUNT = address(0xC04E);
 
+    receive() external payable {}
+
     function setUp() public override(EL1ReadTestBase, EL1WriteTestBase) {
         EL1ReadTestBase.setUp();
         EL1WriteTestBase.setUp();
@@ -97,6 +99,14 @@ contract ExamplesTest is EL1ReadTestBase, EL1WriteTestBase {
 
         (uint256 availAfter,) = trader.escrowStatus();
         assertEq(availAfter, 1 ether - totalReserve);
+
+        // M-12: withdrawEscrow forwards withdrawn HYPE to owner (not trapped in QuickstartTrader)
+        {
+            uint256 ownerBalBefore = address(this).balance;
+            trader.withdrawEscrow(0.25 ether);
+            assertEq(address(this).balance, ownerBalBefore + 0.25 ether);
+            assertEq(address(trader).balance, 0);
+        }
 
         // 3. Deliver an unfamiliar nonzero verdict status (99) signed by emit-time agent1 -> ProvisionalUnknown
         deliverVerdict(address(trader), AGENT_PK_1, intentId, 99, 601, 0);
